@@ -14,6 +14,8 @@ paper: http://arxiv.org/abs/2409.06952
 
 ## 📍Demos
 
+https://github.com/user-attachments/assets/2af631ec-f7e4-4688-a8ff-6cd915e7d03a
+
 
 
 ## 🛠️ Quick start
