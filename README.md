@@ -12,12 +12,7 @@ paper: http://arxiv.org/abs/2409.06952
 
 <div align=center><img src="imgs/system.png" height=100% width=100% ></div>
 
-## 📍Simulations
-### Forest maps num=500
-
-
-
-### Maze maps num=500
+## 📍Demos
 
 
 
