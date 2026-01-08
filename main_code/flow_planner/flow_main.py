@@ -46,8 +46,8 @@ class Flow_planner:
         self.des_path_node = None
 
     def global_scheduler_run(self):
-        self.mapInfo.path_set_search()
-        # self.mapInfo.path_set_search_purning()
+        # self.mapInfo.path_set_search()
+        self.mapInfo.path_set_search_purning()
         self.path_all = self.mapInfo.path_all
         # print("len path all=" + str(len(self.path_all)))
         self.path_area_info()

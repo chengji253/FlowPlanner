@@ -971,15 +971,6 @@ class MapInfo:
         # logging.info("path_all_len=" + str(len(self.path_all)))
         return path_all
 
-
-    def deal_with_path(self, path_node, path_length, node_i, node_j, node_k):
-        new_path_node = [node_i, node_j] + path_node
-        edge_ij = str(node_i) + ',' + str(node_j)
-        edge_jk = str(node_j) + ',' + str(node_k)
-        path_length += self.edge_all_adj[edge_ij]['dis'] + self.edge_all_adj[edge_jk]['dis']
-
-        return new_path_node, path_length
-
     def find_potential_node(self, node_list, robot_idx, use_pos_n):
         if use_pos_n is True:
             pos_n = self.swarm.pos_all[robot_idx]
