@@ -58,7 +58,6 @@ class Flow_planner:
         self.des_path_node = des_path_node
 
     def path_area_info(self):
-        # 将所有的area 按照 时间顺序 加入 set中
         for idx, path in self.path_all.items():
             path_node = path['path_node']
             area_info_list = []

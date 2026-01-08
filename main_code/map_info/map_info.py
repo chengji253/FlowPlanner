@@ -904,7 +904,6 @@ class MapInfo:
         path_all = {}
         for i in range(self.swarm.robots_num):
             current_cell = self.swarm.current_cell[i]
-            # 当前cell的上边界 node
             if current_cell == self.swarm.goal_cell[i]:
                 p1 = self.swarm.goal_node[i]
                 dic = {'path_node': [p1], 'path_length': 1,
@@ -916,7 +915,6 @@ class MapInfo:
             node_list = self.find_cell_up_node(current_cell)
             nearest_nodes_up, remaining_nodes_up = self.find_potential_node(node_list, i, use_pos_n=True)
 
-            # 假如当前没有的cell没有上邻居节点了 保持上一次的des node不变
             if len(node_list) == 0:
                 # logging.info("node list is [] !")
                 path_node = copy.copy(self.swarm.des_path_node[i])
@@ -934,7 +932,6 @@ class MapInfo:
             nearest_nodes_down, remaining_nodes_down = \
                 self.find_potential_node(goal_neighbor_node_list, i, use_pos_n=False)
 
-            # 上节点中重点节点到目标节点所有下节点连线
             for cur_ner_node in nearest_nodes_up:
                 for goal_ner_node in goal_neighbor_node_list:
                     s_i = cur_ner_node
@@ -953,7 +950,6 @@ class MapInfo:
                     else:
                         pass
 
-            # 上节点中剩余的节点只搜索到目标cell下节点中重要节点的path
             for cur_ner_node in remaining_nodes_up:
                 for goal_ner_node in nearest_nodes_down:
                     s_i = cur_ner_node
@@ -974,7 +970,6 @@ class MapInfo:
         self.path_all = path_all
         # logging.info("path_all_len=" + str(len(self.path_all)))
         return path_all
-        # 这些path的下一个点 有哪些path的下一个点是相同的 找到这些相同点的path
 
 
     def deal_with_path(self, path_node, path_length, node_i, node_j, node_k):

@@ -26,7 +26,6 @@ def visualize_traj_dynamic(agents, obs_info, goals, boundary, name, swarm, time,
 
     # ========================= 1) Switch & Style Parameters =========================
     cfg = {
-        # 绘制开关
         'show_grid': True,
         'show_obs': True,
         'show_agents': True,
