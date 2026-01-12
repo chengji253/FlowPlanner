@@ -237,13 +237,13 @@ class Simu_ORCA_flow:
 
 if __name__ == "__main__":
     # choose the map file here
-    # map_list = ["map_yaml/map-500-1.yaml"]
-    map_list = [
-        "map_yaml/map-500-1.yaml",
-        "map_yaml/map-500-2.yaml",
-        "map_yaml/map-500-3.yaml",
-        "map_yaml/map-500-4.yaml",
-    ]
+    map_list = ["map_yaml/map-500-4.yaml"]
+    # map_list = [
+    #     "map_yaml/map-500-1.yaml",
+    #     "map_yaml/map-500-2.yaml",
+    #     "map_yaml/map-500-3.yaml",
+    #     "map_yaml/map-500-4.yaml",
+    # ]
 
     for map_name in map_list:
         print(f"\n========== Running map: {map_name} ==========")
