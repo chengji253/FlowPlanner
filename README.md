@@ -35,7 +35,7 @@ Requirements
 - Gurobi
 [Install Gurobi Optimizer](https://support.gurobi.com/hc/en-us/articles/4534161999889-How-do-I-install-Gurobi-Optimizer)
 
-- json, logging, colorlog, itertools, matplotlib, numpy, networkx
+- json, itertools, matplotlib, numpy, networkx,...
 
 Run the script directly.
 ```bash
