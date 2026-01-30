@@ -44,7 +44,7 @@ cd FlowPlanner/main_code
 python3 Simu_ORCA_flow.py
 ```
 
-## ORCA Python Environment
+## ⚓ ORCA Python Environment
 
 We provide a clean ORCA Python environment that you can use as a foundation to build your own planner.
 
