@@ -40,30 +40,11 @@ class KdTree:
 
     def buildAgentTree(self):
         active_agents = [agent for agent in self.simulator_.agents_ if agent.agent_exist_ is True]
-        self.agents_ = active_agents[:]  # 复制以避免修改原始列表
+        self.agents_ = active_agents[:]  
         num_agents = len(self.agents_)
-        max_nodes = 2 * num_agents - 1  # 最大节点数
+        max_nodes = 2 * num_agents - 1  
         self.agentTree_ = [AgentTreeNode() for _ in range(max_nodes)]
         self.buildAgentTreeRecursive(0, num_agents, 0)
-
-    # def buildAgentTree(self):
-    #     # if len(self.agents_) < len(self.simulator_.agents_):
-    #     #     self.agents_.extend(self.simulator_.agents_[len(self.agents_):])
-    #     #     self.agentTree_.resize(2 * len(self.agents_) - 1)
-    #     # if self.agents_:
-    #     num_agents = len(self.simulator_.agents_)
-    #     max_nodes = 2 * num_agents - 1  # 最大节点数
-    #     self.agents_ = self.simulator_.agents_
-    #     # self.agents_ = copy.deepcopy(self.simulator_.agents_)
-    #     # self.agents_ = self.copy_agents()
-    #     self.agentTree_ = [AgentTreeNode() for _ in range(max_nodes)]
-    #     self.buildAgentTreeRecursive(0, len(self.agents_), 0)
-
-    # def copy_agents(self):
-    #     copy_agent_list = []
-    #     for idx, agent in self.simulator_.agents_.items():
-    #         copy_agent_list.append(copy.deepcopy(agent))
-    #     return copy_agent_list
 
     def buildAgentTreeRecursive(self, begin, end, node):
         self.agentTree_[node].begin = begin

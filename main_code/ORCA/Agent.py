@@ -318,9 +318,6 @@ class Agent:
 * @return True if successful.
 """
 
-# lines optVelocity 是引用 改的值要传出去
-# result bool 值需要传出去
-# lines optVelocity的值 似乎没有变 都在右边
 def linearProgram1(lines, lineNo, radius, optVelocity, directionOpt, result):
     dotProduct = lines[lineNo].point * lines[lineNo].direction
     discriminant = dotProduct * dotProduct + radius * radius - absSq(lines[lineNo].point)
