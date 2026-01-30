@@ -3,6 +3,7 @@
 Welcome to the FlowPlanner repository! 
 
 Han Liu, Yu Jin, Mingyue Cui, Boyang Li, Tianjiang Hu; Kai Huang, "From Edge to Edge: A Flow-Inspired Scheduling Planner for Multi-Robot Systems”, *IEEE Transactions on Automation Science and Engineering  (T-ASE)*, 2026. 
+
 [\[IEEE Xplore\]](https://ieeexplore.ieee.org/abstract/document/11355768) 
 [\[arxiv\]](http://arxiv.org/abs/2409.06952)
 [\[BiliBili\]](https://www.bilibili.com/video/BV1ZjkVBTE4Z/?spm_id_from=333.1007.top_right_bar_window_default_collection.content.click&vd_source=34f46d44c0db8637f43d73231a9826b9)
