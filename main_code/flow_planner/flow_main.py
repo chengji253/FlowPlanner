@@ -149,7 +149,7 @@ class Flow_planner:
         # Calculate the principal elements for each time period
         for i in range(time_horizon):
             start_idx = i * size_out
-            end_idx = min((i + 1) * size_out, len(grid))  # 防止越界
+            end_idx = min((i + 1) * size_out, len(grid))  
             segment = [x for x in grid[start_idx:end_idx] if x != -1]
             if segment:
                 result[i] = Counter(segment).most_common(1)[0][0]
@@ -297,7 +297,7 @@ class Flow_planner:
         run_cost_sum = m.addVar(name="run_cost")
 
         # Predicted area length
-        number_of_predict_area = self.time_horizon  # 动态获取边的数量
+        number_of_predict_area = self.time_horizon  
 
         # Initialize a list to store the sum of each edge region and a list to store the queue cost.
         area_sum = []
@@ -306,7 +306,7 @@ class Flow_planner:
 
         # Create variables for each predicted area
         for predict_idx in range(number_of_predict_area):
-            num_areas = len(self.shared_area[predict_idx])  # 该边的区域数量
+            num_areas = len(self.shared_area[predict_idx])  # Number of regions on this edge
             area_sum.append(m.addVars(num_areas, name=f"area_sum_{predict_idx}"))
             queue_cost_area.append(m.addVars(num_areas, name=f"queue_cost_area_{predict_idx}"))
             queue_cost_sum.append(m.addVar(name=f"queue_cost_sum_{predict_idx}"))
