@@ -144,7 +144,6 @@ class Simu_ORCA_flow:
             position = self.simulator.getAgentPosition(i)
             goal_n = self.swarm.des_path_pos[i][0]
             goal_now = Vector2(goal_n[0], goal_n[1])
-            # print("goal now=" + str(goal_now))
             if abs(goal_now - position) <= self.reach_dis_inter:
                 self.swarm.update_state_idx(i)
             goal_vector = goal_now - self.simulator.getAgentPosition(i)
@@ -160,7 +159,6 @@ class Simu_ORCA_flow:
 
         for i in range(self.simulator.getNumAgents()):
             if self.simulator.agents_[i].agent_exist_ is True:
-                # print("agent i=" + str(i) + "is exist")
                 return False
         return True
 
@@ -177,7 +175,6 @@ class Simu_ORCA_flow:
                 cell_idx = self.mapInfo.map_all[pos_idx[0], pos_idx[1]]
                 if cell_idx != -1:
                     self.swarm.current_cell[i] = copy.copy(cell_idx)
-                    # print("agent i="+ str(i) +" current cell=" + str(self.swarm.current_cell[i]))
             else:
                 return
 
@@ -237,13 +234,13 @@ class Simu_ORCA_flow:
 
 if __name__ == "__main__":
     # choose the map file here
-    map_list = ["map_yaml/map-500-4.yaml"]
-    # map_list = [
-    #     "map_yaml/map-500-1.yaml",
-    #     "map_yaml/map-500-2.yaml",
-    #     "map_yaml/map-500-3.yaml",
-    #     "map_yaml/map-500-4.yaml",
-    # ]
+    # map_list = ["map_yaml/map-500-1.yaml"]
+    map_list = [
+        "map_yaml/map-500-1.yaml",
+        "map_yaml/map-500-2.yaml",
+        "map_yaml/map-500-3.yaml",
+        "map_yaml/map-500-4.yaml",
+    ]
 
     for map_name in map_list:
         print(f"\n========== Running map: {map_name} ==========")

@@ -58,65 +58,65 @@ class Flow_planner:
         self.des_path_node = des_path_node
 
     def path_area_info(self):
-        for idx, path in self.path_all.items():
-            path_node = path['path_node']
-            area_info_list = []
-            length_sum = 0
-            path_node_tuple = tuple(path_node)
-            if path_node_tuple in self.path_area_dict:
-                area_result = self.path_area_dict[path_node_tuple]
+            for idx, path in self.path_all.items():
+                path_node = path['path_node']
+                area_info_list = []
+                length_sum = 0
+                path_node_tuple = tuple(path_node)
+                if path_node_tuple in self.path_area_dict:
+                    area_result = self.path_area_dict[path_node_tuple]
+                    self.path_all[idx]['area_info_list'] = area_result
+                    continue
+
+                for i in range(len(path_node) - 1):
+                    node_1 = path_node[i]
+                    node_2 = path_node[i+1]
+                    node_name = str(node_1) + ',' + str(node_2)
+                    if node_name not in self.mapInfo.edge_all_adj:
+                        break
+
+                    if 'area_info' not in self.mapInfo.edge_all_adj[node_name]:
+                        print("node name=" + str(node_name))
+
+                    area_info = self.mapInfo.edge_all_adj[node_name]['area_info']
+                    for j in range(len(area_info)):
+                        length_sum += area_info[j][1]
+                        area_info_list.append(area_info[j])
+                    if length_sum >= self.L_predictive:
+                        break
+                # The `area_info_list` list stores all areas traversed in `L_predictive`.
+                # print(area_info_list)
+                area_result = self.area_build(area_info_list)
+                # print(area_result)
                 self.path_all[idx]['area_info_list'] = area_result
-                continue
+                self.path_area_dict[path_node_tuple] = area_result
+                self.area_store(area_result)
 
-            for i in range(len(path_node) - 1):
-                node_1 = path_node[i]
-                node_2 = path_node[i+1]
-                node_name = str(node_1) + ',' + str(node_2)
-                if node_name not in self.mapInfo.edge_all_adj:
-                    break
-
-                if 'area_info' not in self.mapInfo.edge_all_adj[node_name]:
-                    print("node name=" + str(node_name))
-
-                area_info = self.mapInfo.edge_all_adj[node_name]['area_info']
-                for j in range(len(area_info)):
-                    length_sum += area_info[j][1]
-                    area_info_list.append(area_info[j])
-                if length_sum >= self.L_predictive:
-                    break
-            # The `area_info_list` list stores all areas traversed in `L_predictive`.
-            # print(area_info_list)
-            area_result = self.area_build(area_info_list)
-            # print(area_result)
-            self.path_all[idx]['area_info_list'] = area_result
-            self.path_area_dict[path_node_tuple] = area_result
-            self.area_store(area_result)
-
-        self.area_set_list = []
-        for i in range(self.time_horizon):
-            area_set = set()
-            for idx, value in self.path_all.items():
-                area_info_list = value['area_info_list']
-                area_n = area_info_list[i]
-                area_set.add(area_n)
-            self.area_set_list.append(area_set)
-        # print()
-        # Here we construct a list self.area_to_path_info, which stores dictionaries.
-        # The first dictionary represents all areas at the first time point.
-        # Each dictionary contains a set mapping from area to path.
-        self.area_to_path_info = [{} for _ in range(self.time_horizon)]
-        # Loop through the entire path_all
-        # Construct a map that directly maps area_id to corresponding path IDs
-        for path_idx, value in self.path_all.items():
-            area_info_list = value['area_info_list']
-            # Loop through all time ranges and add them in sequence.
+            self.area_set_list = []
             for i in range(self.time_horizon):
-                area_n = area_info_list[i]
-                if area_n in self.area_to_path_info[i]:
-                    self.area_to_path_info[i][area_n].add(path_idx)
-                else:
-                    self.area_to_path_info[i][area_n] = set()
-                    self.area_to_path_info[i][area_n].add(path_idx)
+                area_set = set()
+                for idx, value in self.path_all.items():
+                    area_info_list = value['area_info_list']
+                    area_n = area_info_list[i]
+                    area_set.add(area_n)
+                self.area_set_list.append(area_set)
+            # print()
+            # Here we construct a list self.area_to_path_info, which stores dictionaries.
+            # The first dictionary represents all areas at the first time point.
+            # Each dictionary contains a set mapping from area to path.
+            self.area_to_path_info = [{} for _ in range(self.time_horizon)]
+            # Loop through the entire path_all
+            # Construct a map that directly maps area_id to corresponding path IDs
+            for path_idx, value in self.path_all.items():
+                area_info_list = value['area_info_list']
+                # Loop through all time ranges and add them in sequence.
+                for i in range(self.time_horizon):
+                    area_n = area_info_list[i]
+                    if area_n in self.area_to_path_info[i]:
+                        self.area_to_path_info[i][area_n].add(path_idx)
+                    else:
+                        self.area_to_path_info[i][area_n] = set()
+                        self.area_to_path_info[i][area_n].add(path_idx)
 
     def area_store(self, area_result):
         for i in range(len(area_result)):

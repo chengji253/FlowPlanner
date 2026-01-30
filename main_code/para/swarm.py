@@ -46,7 +46,7 @@ class Swarm:
         self.K_horizon = 3
 
         self.reach_dis_inter = 2
-        self.reach_dis_goal = 2
+        self.reach_dis_goal = 3
         self.robot_radius = 0.4
 
         self.pic_time_gap = 10
