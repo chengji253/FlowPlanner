@@ -760,9 +760,8 @@ class MapInfo:
             node_start, node_end = map(int, edge.split(','))
             G.add_edge(node_start, node_end, capacity=info['capacity'])
 
-        # 创建图形和轴对象
         fig, ax = plt.subplots(figsize=(10, 8))
-        # 添加圆形
+        
         for i in range(len(self.node_all_adj)):
             node_pos_set = self.node_all_adj[i]['node_option_pos']
             for j in range(len(node_pos_set)):
