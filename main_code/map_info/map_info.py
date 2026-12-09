@@ -1,26 +1,30 @@
-import copy
 import logging
-import time
 import math
-import yaml
+from pathlib import Path
+
 from matplotlib.patches import Circle
-import cv2
 import numpy as np
 import matplotlib.pyplot as plt
 import networkx as nx
 from scipy.ndimage import binary_dilation
-from pathfinding.dijkstra import Dijkstra
+if __package__ == "map_info":
+    from pathfinding.dijkstra import Dijkstra
+else:
+    from ..pathfinding.dijkstra import Dijkstra
+
 from .bcd import bcd
+from .scenario import ScenarioError, load_scenario
 
 
 class MapInfo:
     """Class to manage map decomposition, pathfinding, and network construction for robotic swarm navigation."""
 
-    def __init__(self, swarm, pic_name, resolution):
+    def __init__(self, swarm, pic_name, resolution, *, scenario=None):
         """Initialize MapInfo with swarm, picture name, and resolution."""
         self.swarm = swarm
         self.pic_name = pic_name
         self.resolution = resolution
+        self.scenario = scenario
 
         # Map dimensions and obstacles
         self.x_size = None
@@ -57,7 +61,7 @@ class MapInfo:
 
         # Map representations
         self.map_all = None  # Full map with cell IDs
-        self.map_01 = None  # Binary map (0 for obstacles, 1 for free space)
+        self.map_01 = None  # Obstacle mask (1 for obstacles, 0 for free space)
         self.dilated_map = None  # Dilated binary map for pathfinding
 
         # Algorithm instances
@@ -73,7 +77,7 @@ class MapInfo:
         self.area_dict = None
         self.area_capacity = None
 
-    def init_main_yaml(self):
+    def init_main_yaml(self, plot_directory="."):
         """Initialize map decomposition and network construction from a YAML file."""
         logging.info("Map decomposition and network construction started!")
         self.read_map_yaml()
@@ -84,13 +88,22 @@ class MapInfo:
 
         self.deal_with_resolution()
 
+        self.node_all_adj.clear()
+        self.edge_all_adj.clear()
+        self.node_to_neighborNode.clear()
+        self.dijkstra_result.clear()
+        self.path_all = None
         self.adj_net_construct()
 
         self.edge_info_build()
 
-        self.draw_separate_cell(self.bcd_out_im, self.bcd_out_cells)
-        self.draw_separate_cell_area(self.area_map, len(self.area_dict))
-        self.draw_network_adj()
+        if plot_directory is not None:
+            plot_directory = Path(plot_directory)
+            self.draw_separate_cell(self.bcd_out_im, self.bcd_out_cells, plot_directory / "cell_map.png")
+            self.draw_separate_cell_area(
+                self.area_map, len(self.area_dict), plot_directory / "congestion_map.png"
+            )
+            self.draw_network_adj(plot_directory / "network_adj.png")
 
         self.construct_dijkstra()
         self.update_para()
@@ -98,7 +111,7 @@ class MapInfo:
     # --- Map Reading Methods ---
     def read_map_yaml(self):
         """Read and process a map from a YAML file."""
-        start_list, goal_list, dimensions, obstacles = self.input_map_yaml_file()
+        _, _, dimensions, obstacles = self.input_map_yaml_file()
         binary_map = np.ones((dimensions[0] + 1, dimensions[1] + 1), dtype=int)
 
         self.x_size = dimensions[0]
@@ -119,26 +132,20 @@ class MapInfo:
 
     def _process_bcd_output(self, bcd_out_im, bcd_out_cells):
         """Common processing for BCD output from image or YAML."""
-        self.bcd_out_cells = copy.deepcopy(bcd_out_cells)
-        self.bcd_out_im = copy.deepcopy(bcd_out_im)
+        self.bcd_out_cells = bcd_out_cells
+        self.bcd_out_im = bcd_out_im.copy()
         self.number_cells = bcd_out_cells
         self.map_all = bcd_out_im
 
-        # Create binary map
-        self.map_01 = copy.deepcopy(bcd_out_im)
-        self.map_01[self.map_01 >= 1] = 2
-        self.map_01[self.map_01 == 0] = 1
-        self.map_01[self.map_01 == 2] = 0
+        self.map_01 = (bcd_out_im == 0).astype(bcd_out_im.dtype)
 
         # Dilate map for safety
         structure_element = np.ones((3, 3))
         self.dilated_map = binary_dilation(self.map_01, structure=structure_element).astype(self.map_01.dtype)
 
-        # Initialize cell dictionary
-        for i in range(bcd_out_cells):
-            self.cell_dict[i] = []
-        for idx, element in np.ndenumerate(bcd_out_im):
-            self.cell_dict[element].append([idx[0], idx[1]])
+        self.cell_dict = {label: [] for label in range(1, bcd_out_cells)}
+        for x, y in np.argwhere(bcd_out_im > 0).tolist():
+            self.cell_dict[bcd_out_im[x, y]].append([x, y])
 
     def edge_info_build(self):
         for idx, edge in self.edge_all_adj.items():
@@ -168,13 +175,13 @@ class MapInfo:
                 0 <= x2 < width and 0 <= y2 < height):
             raise ValueError("Coordinates out of map bounds")
 
-        total_length = np.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
-
-        if start_pos == end_pos:
-            return [(map_n[y1, x1], 0.0)]
-
         dx = x2 - x1
         dy = y2 - y1
+        if dx == 0 and dy == 0:
+            x = min(round(x1), width - 1)
+            y = min(round(y1), height - 1)
+            return [(map_n[y, x], 0.0)]
+
         steps = int(max(abs(dx), abs(dy))) + 1
 
         x_step = dx / steps
@@ -260,6 +267,7 @@ class MapInfo:
 
             width = cell_width / horizontal_splits
             height = cell_height / vertical_splits
+            coordinate_set = {tuple(point) for point in coordinates}
 
             for i in range(horizontal_splits):
                 for j in range(vertical_splits):
@@ -271,7 +279,7 @@ class MapInfo:
                     new_cell_coords = []
                     for x in range(x_start, x_end):
                         for y in range(y_start, y_end):
-                            if [x, y] in coordinates:
+                            if (x, y) in coordinate_set:
                                 new_cell_coords.append([x, y])
                                 new_map[x, y] = current_value
 
@@ -299,20 +307,14 @@ class MapInfo:
 
     def input_map_yaml_file(self):
         """Parse YAML file for map data."""
-        # yaml_file_name = "pic/map_yaml/m1-100.yaml"
-        yaml_file_name = self.pic_name
-        # yaml_file_name = "pic/map_yaml/m1-500-hard.yaml"
-        with open(yaml_file_name, 'r') as file:
-            data = yaml.safe_load(file)
-            agents = data.get('agents', [])
-            start_list = [agent['start'] for agent in agents]
-            goal_list = [agent['goal'] for agent in agents]
-            map_info = data.get('map', {})
-            dimensions = map_info.get('dimensions')
-            obstacles = map_info.get('obstacles', [])
-            self.obs_inside_idx = map_info.get('obs_inside', [])
-            self.obs_vertices = map_info.get('obs_vertices')
-            return start_list, goal_list, dimensions, obstacles
+        scenario = self.scenario if self.scenario is not None else load_scenario(self.pic_name)
+        agents = scenario.get('agents', [])
+        start_list = [agent['start'] for agent in agents]
+        goal_list = [agent['goal'] for agent in agents]
+        grid = scenario['map']
+        self.obs_inside_idx = grid.get('obs_inside', [])
+        self.obs_vertices = grid['obs_vertices']
+        return start_list, goal_list, grid['dimensions'], grid.get('obstacles', [])
 
     # --- Map Processing Methods ---
     def extract_info(self):
@@ -320,25 +322,21 @@ class MapInfo:
         self.x_size = self.map_all.shape[0]
         self.y_size = self.map_all.shape[1]
 
-        # Filter out cells spanning entire map height
-        keys_to_delete = [i for i in range(self.number_cells) if
-                          abs(abs(self.find_up_down_boundary_cell(self.cell_dict[i])[0] -
-                                  self.find_up_down_boundary_cell(self.cell_dict[i])[1]) - self.y_size) <= 5]
-        self.cell_dict = {k - len(keys_to_delete): v for k, v in self.cell_dict.items() if k not in keys_to_delete}
-        self.cell_dict = {i: value for i, value in enumerate([lst for lst in self.cell_dict.values() if lst])}
+        free_cells = [cell for label, cell in self.cell_dict.items() if label != 0 and cell]
+        if not free_cells:
+            raise ScenarioError(f"{self.pic_name}: map has no free cells.")
+        self.cell_dict = dict(enumerate(free_cells))
         self.number_cells = len(self.cell_dict)
 
-        for value, cell in self.cell_dict.items():
-            for cell_idx in cell:
-                self.map_all[cell_idx[0], cell_idx[1]] = value + 1
-
+        self.cell_info.clear()
         # Extract cell boundaries and properties
-        for i in range(self.number_cells):
-            dic_n = {'area': len(self.cell_dict[i])}
-            y_up, y_down = self.find_up_down_boundary_cell(self.cell_dict[i])
-            left_up, left_down, right_up, right_down = self.find_left_right_boundary(y_up, y_down, self.cell_dict[i])
-            min_left_x, min_right_x, y_narrowest = self.find_inter_narrowest_edge(self.cell_dict[i])
-            map_value = self.find_cell_map_value(self.cell_dict[i])
+        for map_value, cell in enumerate(free_cells, start=1):
+            for x, y in cell:
+                self.map_all[x, y] = map_value
+            dic_n = {'area': len(cell)}
+            y_up, y_down = self.find_up_down_boundary_cell(cell)
+            left_up, left_down, right_up, right_down = self.find_left_right_boundary(y_up, y_down, cell)
+            min_left_x, min_right_x, y_narrowest = self.find_inter_narrowest_edge(cell)
 
             dic_n.update({
                 'idx': map_value,
@@ -406,33 +404,27 @@ class MapInfo:
         return y_up, y_down
 
     def find_inter_narrowest_edge(self, cell_dict):
+        row_bounds = {}
+        for x, y in cell_dict:
+            left_x, right_x = row_bounds.get(y, (x, x))
+            row_bounds[y] = (min(left_x, x), max(right_x, x))
+
         min_width = float('inf')
         y_narrowest_list = []
-        min_left_x = None
-        min_right_x = None
+        missing_row_bounds = (float('inf'), -float('inf'))
 
-        y_up, y_down = self.find_up_down_boundary_cell(cell_dict)
-
-        for y in range(y_down, y_up + 1):
-            left_x, right_x = self.find_row_boundary(cell_dict, y)
+        for y in range(min(row_bounds), max(row_bounds) + 1):
+            left_x, right_x = row_bounds.get(y, missing_row_bounds)
             width = right_x - left_x
 
             if width < min_width:
                 min_width = width
-                min_left_x = left_x
-                min_right_x = right_x
                 y_narrowest_list = [y]
             elif width == min_width:
                 y_narrowest_list.append(y)
 
-        if y_narrowest_list:
-            y_narrowest_list.sort()
-            middle_index = len(y_narrowest_list) // 2
-            y_narrowest = y_narrowest_list[middle_index]
-            min_left_x, min_right_x = self.find_row_boundary(cell_dict, y_narrowest)
-        else:
-            y_narrowest = None
-
+        y_narrowest = y_narrowest_list[len(y_narrowest_list) // 2]
+        min_left_x, min_right_x = row_bounds.get(y_narrowest, missing_row_bounds)
         return min_left_x, min_right_x, y_narrowest
 
     def find_row_boundary(self, cell_dict, y):
@@ -661,35 +653,19 @@ class MapInfo:
             graph_edges.append([node_start, node_end, dis])
             # graph_edges.append([node_end, node_start, dis])
         self.dijkstra.init_node_edges(graph_edges)
+        self.dijkstra_result.clear()
 
     # --- Pathfinding Methods ---
     def find_path_mid(self, start_node, end_node, mid_node):
-        name1 = (start_node, mid_node)
-        if name1 in self.dijkstra_result:
-            path1 = self.dijkstra_result[name1]['path']
-            dis1 = self.dijkstra_result[name1]['dis']
-        else:
-            path1, dis1 = self.dijkstra.shortest_path(start_node, mid_node)
-            dic_n = {'path': path1, 'dis': dis1}
-            self.dijkstra_result[name1] = dic_n
+        path_to_mid, distance_to_mid = self._get_dijkstra_path(start_node, mid_node)
+        if not path_to_mid:
+            return [], math.inf
 
-        name2 = (mid_node, end_node)
-        if name2 in self.dijkstra_result:
-            path2 = self.dijkstra_result[name2]['path']
-            dis2 = self.dijkstra_result[name2]['dis']
-        else:
-            path2, dis2 = self.dijkstra.shortest_path(mid_node, end_node)
-            dic_n = {'path': path2, 'dis': dis2}
-            self.dijkstra_result[name2] = dic_n
+        path_from_mid, distance_from_mid = self._get_dijkstra_path(mid_node, end_node)
+        if not path_from_mid:
+            return [], math.inf
 
-        path1 = list(path1)
-        path2 = list(path2)
-        path1.pop()
-
-        path = path1 + path2
-        dis = dis1 + dis2
-
-        return path, dis
+        return path_to_mid[:-1] + path_from_mid, distance_to_mid + distance_from_mid
 
     def _get_dijkstra_path(self, start, end):
         """Helper to get cached or compute Dijkstra path."""
@@ -751,7 +727,7 @@ class MapInfo:
 
     # --- Visualization Methods ---
 
-    def draw_network_adj(self):
+    def draw_network_adj(self, filename="network_adj.png"):
         """Draw the network graph."""
         G = nx.Graph()
         for node, data in {**self.node_all_adj, **self.node_start_end_adj}.items():
@@ -775,10 +751,10 @@ class MapInfo:
                 style='dashed')
         ax.axis('equal')
         # plt.show()
-        fig.savefig("network_adj.png", dpi=300)
+        fig.savefig(filename, dpi=300)
         plt.close(fig)
 
-    def draw_separate_cell(self, separate_map, cells_number):
+    def draw_separate_cell(self, separate_map, cells_number, filename="cell_map.png"):
         """Display decomposed cells with nodes."""
         # separate_map = self.bcd_out_im
         # cells = self.bcd_out_cells
@@ -805,10 +781,10 @@ class MapInfo:
         ax.imshow(np.flipud(np.rot90(display_img)))
         ax.invert_yaxis()
         # plt.show()
-        fig.savefig("cell_map.png", dpi=300)
+        fig.savefig(filename, dpi=300)
         plt.close(fig)
 
-    def draw_separate_cell_area(self, separate_map, cells_number):
+    def draw_separate_cell_area(self, separate_map, cells_number, filename="congestion_map.png"):
         """Display decomposed cells with nodes."""
         # separate_map = self.bcd_out_im
         # cells = self.bcd_out_cells
@@ -842,7 +818,7 @@ class MapInfo:
         ax.imshow(np.flipud(np.rot90(display_img)))
         ax.invert_yaxis()
         # plt.show()
-        fig.savefig("congestion_map.png", dpi=300)
+        fig.savefig(filename, dpi=300)
         plt.close(fig)
 
     def draw_mapInfo(self):
@@ -851,123 +827,65 @@ class MapInfo:
         self.draw_network_adj()
 
     def path_set_search(self):
-        path_all = {}
-        for i in range(self.swarm.robots_num):
-            current_cell = self.swarm.current_cell[i]
-            if current_cell == self.swarm.goal_cell[i]:
-                p1 = self.swarm.goal_node[i]
-                dic = {'path_node': [p1], 'path_length': 1,
-                       'start_node': p1, 'end_node': p1, 'robot_idx': i}
-                idx = len(path_all)
-                path_all[idx] = dic
-                continue
-
-            node_list = self.find_cell_up_node(current_cell)
-
-            if len(node_list) == 0:
-                path_node = copy.copy(self.swarm.des_path_node[i])
-                s_i = copy.copy(self.swarm.previous_node[i])
-                g_i = copy.copy(self.swarm.goal_node[i])
-
-                if len(path_node) >= 2:
-                    dic = {'path_node': path_node, 'path_length': 1,
-                           'start_node': s_i, 'end_node': g_i, 'robot_idx': i}
-                    idx = len(path_all)
-                    path_all[idx] = dic
-                continue
-
-            goal_neighbor_node_list = self.find_cell_down_node(self.swarm.goal_cell[i])
-            for cur_ner_node in node_list:
-                for goal_ner_node in goal_neighbor_node_list:
-                    s_i = cur_ner_node
-                    mid_i = goal_ner_node
-                    g_i = self.swarm.goal_node[i]
-                    path_node, path_length = self.find_path_mid(s_i, g_i, mid_i)
-                    path_length = self.revise_path_length_cell(i, g_i, path_node, path_length)
-
-                    if math.isnan(path_length) or math.isinf(path_length):
-                        path_length = float('inf')
-
-                    if len(path_node) >= 2:
-                        dic = {'path_node': path_node, 'path_length': path_length,
-                               'start_node': s_i, 'end_node': g_i, 'robot_idx': i}
-                        idx = len(path_all)
-                        path_all[idx] = dic
-                    else:
-                        pass
-
-        self.path_all = path_all
-        # logging.info("path_all_len=" + str(len(self.path_all)))
+        self._search_path_set(prune=False)
 
     def path_set_search_purning(self):
+        return self._search_path_set(prune=True)
+
+    def _search_path_set(self, prune):
         path_all = {}
-        for i in range(self.swarm.robots_num):
-            current_cell = self.swarm.current_cell[i]
-            if current_cell == self.swarm.goal_cell[i]:
-                p1 = self.swarm.goal_node[i]
-                dic = {'path_node': [p1], 'path_length': 1,
-                       'start_node': p1, 'end_node': p1, 'robot_idx': i}
-                idx = len(path_all)
-                path_all[idx] = dic
+        start_nodes_by_cell = {}
+        goal_nodes_by_cell = {}
+        for robot_idx in range(self.swarm.robots_num):
+            if not self.swarm.robot_exist[robot_idx]:
                 continue
 
-            node_list = self.find_cell_up_node(current_cell)
-            nearest_nodes_up, remaining_nodes_up = self.find_potential_node(node_list, i, use_pos_n=True)
-
-            if len(node_list) == 0:
-                # logging.info("node list is [] !")
-                path_node = copy.copy(self.swarm.des_path_node[i])
-                s_i = copy.copy(self.swarm.previous_node[i])
-                g_i = copy.copy(self.swarm.goal_node[i])
-
-                if len(path_node) >= 2:
-                    dic = {'path_node': path_node, 'path_length': 1,
-                           'start_node': s_i, 'end_node': g_i, 'robot_idx': i}
-                    idx = len(path_all)
-                    path_all[idx] = dic
+            current_cell = self.swarm.current_cell[robot_idx]
+            goal_cell = self.swarm.goal_cell[robot_idx]
+            goal_node = self.swarm.goal_node[robot_idx]
+            if current_cell == goal_cell:
+                path_all[len(path_all)] = {
+                    'path_node': [goal_node], 'path_length': 1,
+                    'start_node': goal_node, 'end_node': goal_node, 'robot_idx': robot_idx,
+                }
                 continue
 
-            goal_neighbor_node_list = self.find_cell_down_node(self.swarm.goal_cell[i])
-            nearest_nodes_down, remaining_nodes_down = \
-                self.find_potential_node(goal_neighbor_node_list, i, use_pos_n=False)
+            if current_cell not in start_nodes_by_cell:
+                start_nodes_by_cell[current_cell] = self.find_cell_up_node(current_cell)
+            start_nodes = start_nodes_by_cell[current_cell]
+            if not start_nodes:
+                previous_paths = self.swarm.des_path_node
+                if previous_paths is not None and len(previous_paths[robot_idx]) >= 2:
+                    path_all[len(path_all)] = {
+                        'path_node': previous_paths[robot_idx].copy(), 'path_length': 1,
+                        'start_node': self.swarm.previous_node[robot_idx],
+                        'end_node': goal_node, 'robot_idx': robot_idx,
+                    }
+                continue
 
-            for cur_ner_node in nearest_nodes_up:
-                for goal_ner_node in goal_neighbor_node_list:
-                    s_i = cur_ner_node
-                    mid_i = goal_ner_node
-                    g_i = self.swarm.goal_node[i]
-                    path_node, path_length = self.find_path_mid(s_i, g_i, mid_i)
-                    path_length = self.revise_path_length_cell(i, g_i, path_node, path_length)
-                    if math.isnan(path_length) or math.isinf(path_length):
-                        path_length = float('inf')
+            if goal_cell not in goal_nodes_by_cell:
+                goal_nodes_by_cell[goal_cell] = self.find_cell_down_node(goal_cell)
+            goal_nodes = goal_nodes_by_cell[goal_cell]
+            node_pairs = [(start_nodes, goal_nodes)]
+            if prune:
+                nearest_start, remaining_start = self.find_potential_node(start_nodes, robot_idx, use_pos_n=True)
+                nearest_goal, _ = self.find_potential_node(goal_nodes, robot_idx, use_pos_n=False)
+                node_pairs = [(nearest_start, goal_nodes), (remaining_start, nearest_goal)]
 
-                    if len(path_node) >= 2:
-                        dic = {'path_node': path_node, 'path_length': path_length,
-                               'start_node': s_i, 'end_node': g_i, 'robot_idx': i}
-                        idx = len(path_all)
-                        path_all[idx] = dic
-                    else:
-                        pass
+            for starts, destinations in node_pairs:
+                for start_node in starts:
+                    for mid_node in destinations:
+                        path_node, path_length = self.find_path_mid(start_node, goal_node, mid_node)
+                        if len(path_node) < 2:
+                            continue
+                        path_length = self.revise_path_length_cell(robot_idx, goal_node, path_node, path_length)
+                        if math.isfinite(path_length):
+                            path_all[len(path_all)] = {
+                                'path_node': path_node, 'path_length': path_length,
+                                'start_node': start_node, 'end_node': goal_node, 'robot_idx': robot_idx,
+                            }
 
-            for cur_ner_node in remaining_nodes_up:
-                for goal_ner_node in nearest_nodes_down:
-                    s_i = cur_ner_node
-                    mid_i = goal_ner_node
-                    g_i = self.swarm.goal_node[i]
-                    path_node, path_length = self.find_path_mid(s_i, g_i, mid_i)
-                    path_length = self.revise_path_length_cell(i, g_i, path_node, path_length)
-                    if math.isnan(path_length) or math.isinf(path_length):
-                        path_length = float('inf')
-
-                    if len(path_node) >= 2:
-                        dic = {'path_node': path_node, 'path_length': path_length,
-                               'start_node': s_i, 'end_node': g_i, 'robot_idx': i}
-                        idx = len(path_all)
-                        path_all[idx] = dic
-                    else:
-                        pass
         self.path_all = path_all
-        # logging.info("path_all_len=" + str(len(self.path_all)))
         return path_all
 
     def find_potential_node(self, node_list, robot_idx, use_pos_n):
@@ -988,18 +906,10 @@ class MapInfo:
         return nearest_nodes, remaining_nodes
 
     def find_cell_down_node(self, cell_idx):
-        node_list = []
-        for key, node in self.node_all_adj.items():
-            if cell_idx in node['cell_up_set']:
-                node_list.append(copy.copy(key))
-        return node_list
+        return [node_id for node_id, node in self.node_all_adj.items() if cell_idx in node['cell_up_set']]
 
     def find_cell_up_node(self, cell_idx):
-        node_list = []
-        for key, node in self.node_all_adj.items():
-            if cell_idx in node['cell_down_set']:
-                node_list.append(copy.copy(key))
-        return node_list
+        return [node_id for node_id, node in self.node_all_adj.items() if cell_idx in node['cell_down_set']]
 
     def revise_path_length_cell(self, i, g_i, path_node, path_length):
         if len(path_node) >= 2:

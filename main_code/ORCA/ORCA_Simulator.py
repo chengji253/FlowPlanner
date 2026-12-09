@@ -1,3 +1,5 @@
+import math
+
 from .KdTree import *
 from .Vector2 import *
 from .Agent import *
@@ -77,7 +79,7 @@ class ORCA_Simulator:
                 velocity = self.defaultAgent_.velocity_
 
             agent = Agent()
-            agent.position_ = position
+            agent.position_ = Vector2(position.x_, position.y_)
             agent.velocity_ = velocity
             agent.id_ = len(self.agents_)
             agent.maxNeighbors_ = maxNeighbors
@@ -94,57 +96,49 @@ class ORCA_Simulator:
         return self.RVO_ERROR
 
     def addObstacle(self, vertices):
-        # Check if the number of vertices is greater than 1
-        if len(vertices) > 1:
-            # Get the current obstacle number, which is the size of the `obstacles_` container before it was added.
-            obstacleNo = len(self.obstacles_)
+        points = []
+        for vertex in vertices:
+            if not math.isfinite(vertex.x_) or not math.isfinite(vertex.y_):
+                return self.RVO_ERROR
+            if not points or vertex != points[-1]:
+                points.append(vertex)
+        if len(points) > 1 and points[0] == points[-1]:
+            points.pop()
+        if len(points) < 2:
+            return self.RVO_ERROR
 
-            for i in range(len(vertices)):
-                # Create a new Obstacle object for the current vertex
-                obstacle = Obstacle()
-                # Set the obstacle's position to the current vertex
-                obstacle.point_ = vertices[i]
+        first_id = len(self.obstacles_)
+        polygon = [Obstacle() for _ in points]
+        for i, obstacle in enumerate(polygon):
+            next_index = (i + 1) % len(points)
+            edge = points[next_index] - points[i]
+            length = math.sqrt(absSq(edge))
+            if not 0.0 < length < math.inf:
+                return self.RVO_ERROR
 
-                # If it's not the first vertex, set the previous obstacle of the current obstacle.
-                if i != 0:
-                    obstacle.previous_ = self.obstacles_[-1]
-                    obstacle.previous_.next_ = obstacle
-                # If it is the last vertex, set the next obstacle of the current obstacle
-                # to the first vertex of that obstacle.
-                if i == len(vertices) - 1:
-                    obstacle.next_ = self.obstacles_[obstacleNo]
-                    obstacle.next_.previous_ = obstacle
+            obstacle.point_ = points[i]
+            obstacle.previous_ = polygon[i - 1]
+            obstacle.next_ = polygon[next_index]
+            obstacle.direction_ = edge / length
+            obstacle.isConvex_ = len(points) == 2 or leftOf(points[i - 1], points[i], points[next_index]) >= 0
+            obstacle.id_ = first_id + i
 
-                # Calculate the direction vector of the obstacle,
-                # which is the difference between the next vertex and the current vertex, and then normalize it.
-                next_index = 0 if i == len(vertices) - 1 else i + 1
-                obstacle.direction_ = normalize(vertices[next_index] - vertices[i])
-
-                if len(vertices) == 2:
-                    obstacle.isConvex_ = True
-                else:
-                    prev_index = len(vertices) - 1 if i == 0 else i - 1
-                    next_index = 0 if i == len(vertices) - 1 else i + 1
-                    obstacle.isConvex_ = leftOf(vertices[prev_index], vertices[i], vertices[next_index]) >= 0
-                obstacle.id_ = len(self.obstacles_)
-                self.obstacles_.append(obstacle)
-            return obstacleNo
-        return self.RVO_ERROR
+        self.obstacles_.extend(polygon)
+        return first_id
 
     def doStep(self):
         self.kdTree_.buildAgentTree()
         for agent in self.agents_:
-            # print("id=" + str(agent.id_))
-            agent.computeNeighbors(self.kdTree_)
-            agent.computeNewVelocity(self.timeStep_)
-        self.agents_ = sorted(self.agents_, key=lambda x: x.id_)
-
+            if agent.agent_exist_:
+                agent.computeNeighbors(self.kdTree_)
+                agent.computeNewVelocity(self.timeStep_)
         for agent in self.agents_:
-            agent.update(self.timeStep_)
+            if agent.agent_exist_:
+                agent.update(self.timeStep_)
         self.globalTime_ += self.timeStep_
 
     def getAgentAgentNeighbor(self, agentNo, neighborNo):
-        return self.agents_[agentNo].agentNeighbors_[neighborNo].second.id_
+        return self.agents_[agentNo].agentNeighbors_[neighborNo][1].id_
 
     def getAgentMaxNeighbors(self, agentNo):
         return self.agents_[agentNo].maxNeighbors_
@@ -165,7 +159,7 @@ class ORCA_Simulator:
         return len(self.agents_[agentNo].orcaLines_)
 
     def getAgentObstacleNeighbor(self, agentNo, neighborNo):
-        return self.agents_[agentNo].obstacleNeighbors_[neighborNo].second.id_
+        return self.agents_[agentNo].obstacleNeighbors_[neighborNo][1].id_
 
     def getAgentORCALine(self, agentNo, lineNo):
         return self.agents_[agentNo].orcaLines_[lineNo]
@@ -227,7 +221,7 @@ class ORCA_Simulator:
         self.agents_[agentNo].neighborDist_ = neighborDist
 
     def setAgentPosition(self, agentNo, position):
-        self.agents_[agentNo].position_ = position
+        self.agents_[agentNo].position_ = Vector2(position.x_, position.y_)
 
     def setAgentPrefVelocity(self, agentNo, prefVelocity):
         self.agents_[agentNo].prefVelocity_ = prefVelocity

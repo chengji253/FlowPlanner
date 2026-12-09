@@ -1,9 +1,6 @@
 # Import necessary libraries
 import numpy as np
-import cv2
-from matplotlib import pyplot as plt
 from typing import Tuple, List
-import random
 import itertools
 
 
@@ -43,6 +40,9 @@ def calc_connectivity(slice: np.ndarray) -> Tuple[int, Slice]:
             connective_parts.append((start_point, end_point))
 
         last_data = data
+    if open_part:
+        connectivity += 1
+        connective_parts.append((start_point, len(slice)))
     return connectivity, connective_parts
 
 
@@ -119,7 +119,6 @@ def bcd(erode_img: np.ndarray) -> Tuple[np.ndarray, int]:
                                   # which are seperated by the objects
         elif connectivity == 0:
             current_cells = []
-            continue
         else:
             adj_matrix = get_adjacency_matrix(last_connectivity_parts, connective_parts)
             new_cells = [0] * len(connective_parts)
@@ -159,7 +158,7 @@ def bcd(erode_img: np.ndarray) -> Tuple[np.ndarray, int]:
         
         #print("Current cell: ", current_cell)
         if len(current_cells) == 1: #no object in this cell
-            cell_index = current_cell -1  # cell index starts from 1
+            cell_index = current_cells[0]
             cell_boundaries.setdefault(cell_index,[])
             cell_boundaries[cell_index].append(connective_parts)
         elif len(current_cells) > 1: #cells separated by the object

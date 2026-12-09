@@ -39,12 +39,13 @@ class KdTree:
         self.deleteObstacleTree(self.obstacleTree_)
 
     def buildAgentTree(self):
-        active_agents = [agent for agent in self.simulator_.agents_ if agent.agent_exist_ is True]
-        self.agents_ = active_agents[:]  
+        self.agents_ = [agent for agent in self.simulator_.agents_ if agent.agent_exist_]
         num_agents = len(self.agents_)
-        max_nodes = 2 * num_agents - 1  
-        self.agentTree_ = [AgentTreeNode() for _ in range(max_nodes)]
-        self.buildAgentTreeRecursive(0, num_agents, 0)
+        max_nodes = max(0, 2 * num_agents - 1)
+        if max_nodes > len(self.agentTree_):
+            self.agentTree_.extend(AgentTreeNode() for _ in range(max_nodes - len(self.agentTree_)))
+        if num_agents:
+            self.buildAgentTreeRecursive(0, num_agents, 0)
 
     def buildAgentTreeRecursive(self, begin, end, node):
         self.agentTree_[node].begin = begin
@@ -79,9 +80,9 @@ class KdTree:
                     self.agents_[left], self.agents_[right - 1] = self.agents_[right - 1], self.agents_[left]
                     left += 1
                     right -= 1
-            if left == begin:
-                left += 1
-                right += 1
+            if left == begin or left == end:
+                # Identical coordinates can leave the spatial split empty on one side.
+                left = (begin + end) // 2
 
             self.agentTree_[node].left = node + 1
             self.agentTree_[node].right = node + 2 * (left - begin)
@@ -173,7 +174,8 @@ class KdTree:
         return None
 
     def computeAgentNeighbors(self, agent, rangeSq):
-        self.queryAgentTreeRecursive(agent, rangeSq, 0)
+        if self.agents_:
+            self.queryAgentTreeRecursive(agent, rangeSq, 0)
 
     def computeObstacleNeighbors(self, agent, rangeSq):
         self.queryObstacleTreeRecursive(agent, rangeSq, self.obstacleTree_)
@@ -187,7 +189,7 @@ class KdTree:
     def queryAgentTreeRecursive(self, agent, rangeSq, node):
         if self.agentTree_[node].end - self.agentTree_[node].begin <= RVO_MAX_LEAF_SIZE:
             for i in range(self.agentTree_[node].begin, self.agentTree_[node].end):
-                agent.insertAgentNeighbor(self.agents_[i], rangeSq)
+                rangeSq = agent.insertAgentNeighbor(self.agents_[i], rangeSq)
         else:
             distLeftMinX = max(0.0, self.agentTree_[self.agentTree_[node].left].minX - agent.position_.x_)
             distLeftMaxX = max(0.0, agent.position_.x_ - self.agentTree_[self.agentTree_[node].left].maxX)
@@ -201,13 +203,14 @@ class KdTree:
             distSqRight = distRightMinX * distRightMinX + distRightMaxX * distRightMaxX + distRightMinY * distRightMinY + distRightMaxY * distRightMaxY
             if distSqLeft < distSqRight:
                 if distSqLeft < rangeSq:
-                    self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].left)
+                    rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].left)
                     if distSqRight < rangeSq:
-                        self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].right)
+                        rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].right)
             elif distSqRight < rangeSq:
-                self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].right)
+                rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].right)
                 if distSqLeft < rangeSq:
-                    self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].left)
+                    rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].left)
+        return rangeSq
 
     def queryObstacleTreeRecursive(self, agent, rangeSq, node):
         if node:

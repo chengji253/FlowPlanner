@@ -30,18 +30,63 @@ https://github.com/user-attachments/assets/b6301fc8-3cc4-4db8-b71a-2c419a0a6b28
 
 ## 🛠️ Quick start
 
+### Install
 
-Requirements
-- Gurobi
-[Install Gurobi Optimizer](https://support.gurobi.com/hc/en-us/articles/4534161999889-How-do-I-install-Gurobi-Optimizer)
-
-- json, itertools, matplotlib, numpy, networkx,...
-
-Run the script directly.
 ```bash
-git clone https://github.com/chengji253/FlowPlanner
-cd FlowPlanner/main_code
-python3 Simu_ORCA_flow.py
+git clone https://github.com/chengji253/FlowPlanner.git
+cd FlowPlanner
+python -m pip install -r requirements.txt
+```
+
+The HiGHS backend was tested with Python 3.12 and SciPy 1.18.1.
+
+### Run with HiGHS
+
+Run the default map (`map-500-1.yaml`) with all 500 robots. FlowPlanner uses the open-source HiGHS solver through SciPy, so installing the dependencies is the only setup required. [HiGHS documentation](https://ergo-code.github.io/HiGHS/stable/)
+
+```bash
+python -m main_code.Simu_ORCA_flow --no-plots
+```
+
+For a quick check, use ten robots and a 40-step limit.
+
+```bash
+python -m main_code.Simu_ORCA_flow --robots 10 --max-steps 40 --no-plots
+```
+
+Pass a YAML path to choose a map. The following command enables plotting for map 3.
+
+```bash
+python -m main_code.Simu_ORCA_flow main_code/map_yaml/map-500-3.yaml
+```
+
+Each plotted run writes snapshots and three map figures (`cell_map.png`, `congestion_map.png`, and `network_adj.png`) to its own directory under `result/`. The script also supports direct execution with `python main_code/Simu_ORCA_flow.py`.
+
+| Option | Behavior |
+| --- | --- |
+| `--solver {highs,gurobi}` | Use HiGHS by default or select Gurobi explicitly. |
+| `--solver-time-limit SECONDS` | Set the time limit for each path selection solve. Defaults to 2 seconds. |
+| `--robots N` | Run the first N agents from each map. Defaults to all agents. |
+| `--max-steps N` | Set the step limit per map. Defaults to 2,000 steps of 0.1 seconds each. Runs stop early when all robots arrive. |
+| `--no-plots` | Skip the map figures and trajectory snapshots. |
+
+HiGHS models the squared congestion penalty exactly at integer robot counts. At the time limit it uses the best feasible assignment found so far. If it has no feasible assignment yet, FlowPlanner assigns paths in robot order using incremental path length and congestion costs. Candidate generation and model construction also contribute to scheduling time.
+
+### Use Gurobi for comparison
+
+Install the optional `gurobipy` package and select the original quadratic model with `--solver gurobi`. This one-robot example runs with the size-limited license bundled with `gurobipy`.
+
+```bash
+python -m pip install gurobipy
+python -m main_code.Simu_ORCA_flow main_code/map_yaml/map-500-3.yaml --solver gurobi --robots 1 --no-plots
+```
+
+Use a full academic or commercial Gurobi license to run the 500-robot maps with this backend. Record the backend and solve time limit when comparing experiments, since tied optima and time-limited solutions can yield different paths. Fixes to nearest-neighbor selection and waypoint tracking can also affect results measured in earlier revisions. [Gurobi licensing guide](https://support.gurobi.com/hc/en-us/articles/360051597492-How-do-I-resolve-a-Model-too-large-for-size-limited-Gurobi-license-error)
+
+### Run the tests
+
+```bash
+python -m unittest discover -s tests
 ```
 
 ## ⚓ ORCA Python Environment

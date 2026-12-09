@@ -39,7 +39,7 @@ class Agent:
     def computeNewVelocity(self, timeStep):
         # / *Search for the best new velocity.* /
         self.orcaLines_.clear()
-        invTimeHorizonObst = 1.0 / self.timeHorizonObst_
+        invTimeHorizonObst = 1.0 / self.timeHorizonObst_ if self.obstacleNeighbors_ else 0.0
 
         for i in range(len(self.obstacleNeighbors_)):
             obstacle1 = self.obstacleNeighbors_[i][1]
@@ -208,7 +208,7 @@ class Agent:
             self.orcaLines_.append(line)
 
         numObstLines = len(self.orcaLines_)
-        invTimeHorizon = 1.0 / self.timeHorizon_
+        invTimeHorizon = 1.0 / self.timeHorizon_ if self.agentNeighbors_ else 0.0
 
         for i in range(len(self.agentNeighbors_)):
             other = self.agentNeighbors_[i][1]
@@ -246,11 +246,13 @@ class Agent:
                 w = relativeVelocity - invTimeStep * relativePosition
                 wLength = abs(w)
 
-                # if wLength != 0:
-                #     unitW = w / wLength
-                # else:
-                #     unitW = Vector2(0, 0)
-                unitW = w / wLength
+                if wLength > 0.0:
+                    unitW = w / wLength
+                elif distSq > 0.0:
+                    unitW = -relativePosition / math.sqrt(distSq)
+                else:
+                    # Coincident agents need opposite separation directions.
+                    unitW = Vector2(-1.0 if self.id_ < other.id_ else 1.0, 0.0)
                 line.direction = Vector2(unitW.y_, -unitW.x_)
                 u = (combinedRadius * invTimeStep - wLength) * unitW
 
@@ -281,6 +283,7 @@ class Agent:
                 self.agentNeighbors_[i] = (distSq, agent)
                 if len(self.agentNeighbors_) == self.maxNeighbors_:
                     rangeSq = self.agentNeighbors_[-1][0]
+        return rangeSq
 
     def insertObstacleNeighbor(self, obstacle, rangeSq):
         nextObstacle = obstacle.next_
