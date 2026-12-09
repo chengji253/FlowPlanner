@@ -1,10 +1,13 @@
-import math
-from .Vector2 import *
-from .Line import *
 import copy
+import math
+
+from .Line import Line
+from .Vector2 import RVO_EPSILON, Vector2, abs, absSq, det, normalize
 
 
 class Agent:
+    """One simulated agent and its velocity constraints for the current step."""
+
     def __init__(self):
         self.agentNeighbors_ = []
         self.obstacleNeighbors_ = []
@@ -28,8 +31,8 @@ class Agent:
 
     def computeNeighbors(self, kdTree):
         self.obstacleNeighbors_.clear()
-        range = self.timeHorizonObst_ * self.maxSpeed_ + self.radius_
-        kdTree.computeObstacleNeighbors(self, range * range)
+        obstacle_range = self.timeHorizonObst_ * self.maxSpeed_ + self.radius_
+        kdTree.computeObstacleNeighbors(self, obstacle_range * obstacle_range)
         self.agentNeighbors_.clear()
 
         if self.maxNeighbors_ > 0:
@@ -37,12 +40,24 @@ class Agent:
             kdTree.computeAgentNeighbors(self, rangeSq)
 
     def computeNewVelocity(self, timeStep):
-        # / *Search for the best new velocity.* /
+        """Build obstacle and agent constraints, then solve for a new velocity."""
         self.orcaLines_.clear()
+        self._append_obstacle_constraints()
+        obstacle_line_count = len(self.orcaLines_)
+        self._append_agent_constraints(timeStep)
+
+        failed_line, self.newVelocity_ = linearProgram2(
+            self.orcaLines_, self.maxSpeed_, self.prefVelocity_, False, self.newVelocity_
+        )
+        if failed_line < len(self.orcaLines_):
+            self.newVelocity_ = linearProgram3(
+                self.orcaLines_, obstacle_line_count, failed_line, self.maxSpeed_, self.newVelocity_
+            )
+
+    def _append_obstacle_constraints(self):
         invTimeHorizonObst = 1.0 / self.timeHorizonObst_ if self.obstacleNeighbors_ else 0.0
 
-        for i in range(len(self.obstacleNeighbors_)):
-            obstacle1 = self.obstacleNeighbors_[i][1]
+        for _, obstacle1 in self.obstacleNeighbors_:
             obstacle2 = obstacle1.next_
             relativePosition1 = obstacle1.point_ - self.position_
             relativePosition2 = obstacle2.point_ - self.position_
@@ -88,8 +103,6 @@ class Agent:
                 self.orcaLines_.append(line)
                 continue
 
-            # leftLegDirection = Vector2
-            # rightLegDirection = Vector2
 
             if s < 0.0 and distSqLine <= radiusSq:
                 if not obstacle1.isConvex_:
@@ -207,11 +220,10 @@ class Agent:
                                                line.direction.x_) * self.radius_ * invTimeHorizonObst
             self.orcaLines_.append(line)
 
-        numObstLines = len(self.orcaLines_)
+    def _append_agent_constraints(self, timeStep):
         invTimeHorizon = 1.0 / self.timeHorizon_ if self.agentNeighbors_ else 0.0
 
-        for i in range(len(self.agentNeighbors_)):
-            other = self.agentNeighbors_[i][1]
+        for _, other in self.agentNeighbors_:
             relativePosition = other.position_ - self.position_
             relativeVelocity = self.velocity_ - other.velocity_
             distSq = absSq(relativePosition)
@@ -259,17 +271,6 @@ class Agent:
             line.point = self.velocity_ + u * 0.5
             self.orcaLines_.append(line)
 
-        # linearProgram2
-        lineFail, self.newVelocity_ = \
-            linearProgram2(self.orcaLines_, self.maxSpeed_, self.prefVelocity_, False, self.newVelocity_)
-
-        # if self.newVelocity_ is None:
-        #     # print("Error: self.newVelocity_ is None after calling linearProgram2!")
-        #     self.newVelocity_ = Vector2(0, 0)
-
-        if lineFail < len(self.orcaLines_):
-            self.newVelocity_ = linearProgram3(self.orcaLines_, numObstLines, lineFail, self.maxSpeed_, self.newVelocity_)
-
     def insertAgentNeighbor(self, agent, rangeSq):
         if self != agent:
             distSq = absSq(self.position_ - agent.position_)
@@ -308,22 +309,11 @@ class Agent:
         self.position_ += self.velocity_ * timeStep
 
 
-"""
-* @relates Agent
-* @brief Solve a one-dimensional linear programming problem on the specified line
-* Constrained by linear constraints defined by the line and the circle.
-* @param[in] lines The line defining the linear constraint.
-* @param[in] lineNo The specified line constraint.
-* @param[in] radius The radius of the circle constraint.
-* @param[in] optVelocity Optimization speed.
-* @param[in] directionOpt True if the direction should be optimized.
-* @param[in, out] result A reference to the result of the linear programming problem.
-* @return True if successful.
-"""
-
 def linearProgram1(lines, lineNo, radius, optVelocity, directionOpt, result):
-    dotProduct = lines[lineNo].point * lines[lineNo].direction
-    discriminant = dotProduct * dotProduct + radius * radius - absSq(lines[lineNo].point)
+    """Find a feasible velocity on the selected constraint line."""
+    line = lines[lineNo]
+    dotProduct = line.point * line.direction
+    discriminant = dotProduct * dotProduct + radius * radius - absSq(line.point)
 
     if discriminant < 0.0:
         # Max speed circle fully invalidates line lineNo.
@@ -334,8 +324,8 @@ def linearProgram1(lines, lineNo, radius, optVelocity, directionOpt, result):
     tRight = -dotProduct + sqrtDiscriminant
 
     for i in range(lineNo):
-        denominator = det(lines[lineNo].direction, lines[i].direction)
-        numerator = det(lines[i].direction, lines[lineNo].point - lines[i].point)
+        denominator = det(line.direction, lines[i].direction)
+        numerator = det(lines[i].direction, line.point - lines[i].point)
 
         if abs(denominator) <= RVO_EPSILON:
             # Lines lineNo and i are (almost) parallel.
@@ -357,40 +347,29 @@ def linearProgram1(lines, lineNo, radius, optVelocity, directionOpt, result):
 
     if directionOpt:
         # Optimize direction.
-        if optVelocity * lines[lineNo].direction > 0.0:
+        if optVelocity * line.direction > 0.0:
             # Take right extreme.
-            result = lines[lineNo].point + lines[lineNo].direction * tRight
+            result = line.point + line.direction * tRight
         else:
             # Take left extreme.
-            result = lines[lineNo].point + lines[lineNo].direction * tLeft
+            result = line.point + line.direction * tLeft
     else:
         # Optimize closest point.
-        t = lines[lineNo].direction * (optVelocity - lines[lineNo].point)
+        t = line.direction * (optVelocity - line.point)
 
         if t < tLeft:
-            result = lines[lineNo].point + lines[lineNo].direction * tLeft
+            result = line.point + line.direction * tLeft
         elif t > tRight:
-            result = lines[lineNo].point + lines[lineNo].direction * tRight
+            result = line.point + line.direction * tRight
         else:
-            result = lines[lineNo].point + lines[lineNo].direction * t
+            result = line.point + line.direction * t
 
     return True, result
 
 
 
-"""
-* @relates Agent
-* @brief Solves a 2D linear programming problem constrained by linear constraints (defined by line and circle constraints).
-* @param[in] lines The lines defining the linear constraints.
-* @param[in] radius The radius of the circle constraints.
-* @param[in] optVelocity Optimization speed.
-* @param[in] directionOpt True if the direction should be optimized.
-* @param[in, out] result A reference to the result of the linear programming problem.
-* @return The number of lines that failed and the number of lines that succeeded.
-"""
-
-# linearProgram2
 def linearProgram2(lines, radius, optVelocity, directionOpt, result):
+    """Return the first failed constraint index and the best velocity so far."""
     if directionOpt:
         # Optimize direction. Note that the optimization velocity is of unit length
         # in this case.
@@ -415,28 +394,12 @@ def linearProgram2(lines, radius, optVelocity, directionOpt, result):
     return len(lines), result
 
 
-"""
- * @relates        Agent
- * @brief          Solves a two-dimensional linear program subject to linear
- *                 constraints defined by lines and a circular constraint.
- * @param[in]      lines        Lines defining the linear constraints.
- * @param[in]      numObstLines Count of obstacle lines.
- * @param[in]      beginLine    The line on which the 2-d linear program failed.
- * @param[in]      radius       The radius of the circular constraint.
- * @param[in, out] result       A reference to the result of the linear program.
-"""
-
 def linearProgram3(lines, numObstLines, beginLine, radius, result):
+    """Resolve failed agent constraints while retaining the obstacle constraints."""
     distance = 0.0
-    # if result is None:
-    #     print("Error: result is None!")
 
     for i in range(beginLine, len(lines)):
-        # if lines[i].point is None:
-        #     print(f"Error: lines[{i}].point is None!")
-
         if det(lines[i].direction, lines[i].point - result) > distance:
-            # 结果不满足约束 line i
             projLines = lines[:numObstLines]
             for j in range(numObstLines, i):
                 line = Line()

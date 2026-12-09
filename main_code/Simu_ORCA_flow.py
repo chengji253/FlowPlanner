@@ -1,29 +1,35 @@
 import argparse
+from datetime import datetime
 import logging
 import math
-import tempfile
-from datetime import datetime
 from pathlib import Path
+import tempfile
 
 if __package__:
     from .ORCA.ORCA_Simulator import ORCA_Simulator
     from .ORCA.Vector2 import Vector2, abs as vector_length, absSq, normalize
     from .ORCA.plotPic import visualize_traj_dynamic
-    from .flow_planner import flow_main
-    from .map_info import map_info
+    from .flow_planner.flow_main import FlowPlanner, PathSolverError
+    from .map_info.map_info import MapInfo
     from .map_info.scenario import ScenarioError
-    from .para import swarm
+    from .para.swarm import Swarm
 else:
     from ORCA.ORCA_Simulator import ORCA_Simulator
     from ORCA.Vector2 import Vector2, abs as vector_length, absSq, normalize
     from ORCA.plotPic import visualize_traj_dynamic
-    from flow_planner import flow_main
-    from map_info import map_info
+    from flow_planner.flow_main import FlowPlanner, PathSolverError
+    from map_info.map_info import MapInfo
     from map_info.scenario import ScenarioError
-    from para import swarm
+    from para.swarm import Swarm
 
 
-class Simu_ORCA_flow:
+TIME_STEP_SECONDS = 0.1
+REPLAN_INTERVAL_STEPS = 20
+DEFAULT_MAX_STEPS = 2000
+
+
+class FlowSimulation:
+    """Run FlowPlanner scheduling and ORCA movement on a YAML scenario."""
 
     def __init__(self, pic_name, *, save_plots=True, robot_limit=None, solver="highs", solver_time_limit=2.0):
         self.pic_name = pic_name
@@ -39,7 +45,7 @@ class Simu_ORCA_flow:
         self.area_flow_planner = None
         self.mapInfo = None
 
-        self.swarm = swarm.Swarm(self.pic_name, robot_limit=robot_limit)
+        self.swarm = Swarm(self.pic_name, robot_limit=robot_limit)
         self.resolution = self.swarm.resolution
         self.pic_time_gap = self.swarm.pic_time_gap
 
@@ -49,25 +55,27 @@ class Simu_ORCA_flow:
     def setup_scenario(self):
         self.reach_dis_inter = self.swarm.reach_dis_inter
         self.reach_dis_goal = self.swarm.reach_dis_goal
-        self.simulator.setTimeStep(0.1)
+        self.simulator.setTimeStep(TIME_STEP_SECONDS)
         self.boundary = [[0, self.mapInfo.x_size], [0, self.mapInfo.y_size]]
 
-        # neighborDist, maxNeighbors, timeHorizon, timeHorizonObst, radius, maxSpeed
-        self.simulator.setAgentDefaults(3.0, 20, 5.0, 5.0, self.swarm.robot_radius, 5.0)
+        self.simulator.setAgentDefaults(
+            neighborDist=3.0,
+            maxNeighbors=20,
+            timeHorizon=5.0,
+            timeHorizonObst=5.0,
+            radius=self.swarm.robot_radius,
+            maxSpeed=5.0,
+        )
 
-    def init_simulation_area_planner(self):
+    def initialize(self):
+        """Prepare the map, reset ORCA, and assign the first set of paths."""
         self.simulator = ORCA_Simulator()
         self.steps_completed = 0
-        self.output_dir = None
         self.swarm.init_swarm(reset_positions=self.area_flow_planner is not None)
         self.swarm.compute_ave_start_goal_pos()
-        if self.save_plots:
-            result_dir = Path("result")
-            result_dir.mkdir(exist_ok=True)
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            self.output_dir = Path(tempfile.mkdtemp(prefix=f"test_flow_{timestamp}_", dir=result_dir))
+        self.output_dir = self._create_plot_directory() if self.save_plots else None
 
-        self.mapInfo = map_info.MapInfo(self.swarm, self.pic_name, self.resolution, scenario=self.swarm.scenario)
+        self.mapInfo = MapInfo(self.swarm, self.pic_name, self.resolution, scenario=self.swarm.scenario)
         self.mapInfo.init_main_yaml(plot_directory=self.output_dir)
         self.init_swarm_cell_node_state()
 
@@ -77,59 +85,72 @@ class Simu_ORCA_flow:
         self.simulator.init_simulator()
         self.update_state()
 
-        self.area_flow_planner = flow_main.Flow_planner(
+        self.area_flow_planner = FlowPlanner(
             self.swarm, self.mapInfo, solver=self.solver, solver_time_limit=self.solver_time_limit
         )
         if not self.reached_goal():
             self.flow_area_planner_run()
 
+    @staticmethod
+    def _create_plot_directory():
+        result_dir = Path("result")
+        result_dir.mkdir(exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return Path(tempfile.mkdtemp(prefix=f"test_flow_{timestamp}_", dir=result_dir))
+
     def flow_area_planner_run(self):
-        self.area_flow_planner.global_scheduler_run()
-        new_paths = self.area_flow_planner.des_path_node
-        if self.swarm.des_path_node is None:
+        """Update the active paths, retaining an existing path when no replacement is available."""
+        planner = self.area_flow_planner
+        swarm = self.swarm
+        planner.global_scheduler_run()
+        new_paths = planner.des_path_node
+        if swarm.des_path_node is None:
             if not new_paths:
-                raise flow_main.PathSolverError("The initial path scheduler returned no solution.")
-            missing = [i for i, path in enumerate(new_paths) if self.swarm.robot_exist[i] and not path]
+                raise PathSolverError("The initial path scheduler returned no solution.")
+            missing = [robot_id for robot_id, path in enumerate(new_paths) if swarm.robot_exist[robot_id] and not path]
             if missing:
                 raise ScenarioError(
                     f"No initial path for {len(missing)} robot(s), including IDs {missing[:10]}."
                 )
-            self.swarm.des_path_node = [
-                list(path) if path else [self.swarm.goal_node[i]] for i, path in enumerate(new_paths)
+            swarm.des_path_node = [
+                list(path) if path else [swarm.goal_node[robot_id]]
+                for robot_id, path in enumerate(new_paths)
             ]
         elif any(new_paths):
-            for i, path in enumerate(new_paths):
+            for robot_id, path in enumerate(new_paths):
                 if path:
-                    self.swarm.des_path_node[i] = list(path)
+                    swarm.des_path_node[robot_id] = list(path)
         else:
             logging.warning("Path scheduler returned no new paths. Continuing with the current paths.")
             return
 
         self.set_center_pos()
-        self.area_flow_planner.position_allocation()
-        self.swarm.para_set_planner()
+        planner.position_allocation()
+        swarm.refresh_waypoint_targets()
 
     def set_center_pos(self):
-        des_path_pos = []
-        for i in range(self.swarm.robots_num):
-            path_node = self.swarm.des_path_node[i]
-            pos_list = []
-            for node in path_node:
-                if node == self.swarm.goal_node[i]:
-                    pos = self.swarm.goal_pos[i]
-                elif node == self.swarm.start_node[i]:
-                    pos = self.mapInfo.node_start_end[node]['pos']
+        """Map node paths to waypoint centers before choosing crossing positions."""
+        swarm = self.swarm
+        map_info = self.mapInfo
+        paths = []
+        for robot_id in range(swarm.robots_num):
+            waypoints = []
+            for node in swarm.des_path_node[robot_id]:
+                if node == swarm.goal_node[robot_id]:
+                    position = swarm.goal_pos[robot_id]
+                elif node == swarm.start_node[robot_id]:
+                    position = map_info.node_start_end[node]['pos']
                 else:
-                    pos = list(self.mapInfo.node_all_adj[node]['pos'])
-                pos_list.append(pos)
-            des_path_pos.append(pos_list)
-        self.swarm.des_path_pos = des_path_pos
+                    position = list(map_info.node_all_adj[node]['pos'])
+                waypoints.append(position)
+            paths.append(waypoints)
+        swarm.des_path_pos = paths
 
     def set_agents(self):
         goals = []
-        for i in range(len(self.swarm.pos_all)):
-            goals.append(Vector2(*self.swarm.goal_pos[i]))
-            self.simulator.addAgent(Vector2(*self.swarm.pos_all[i]))
+        for robot_id, position in enumerate(self.swarm.pos_all):
+            goals.append(Vector2(*self.swarm.goal_pos[robot_id]))
+            self.simulator.addAgent(Vector2(*position))
         self.simulator.goals_info = goals
 
     def set_obstacles(self):
@@ -147,20 +168,20 @@ class Simu_ORCA_flow:
                                self.boundary, name, self.swarm, self.simulator.getGlobalTime())
 
     def set_preferred_velocities(self):
-        for i, agent in enumerate(self.simulator.agents_):
+        for robot_id, agent in enumerate(self.simulator.agents_):
             if not agent.agent_exist_:
                 continue
             position = agent.position_
-            goal = Vector2(*self.swarm.des_path_pos[i][0])
-            if vector_length(goal - position) <= self.reach_dis_inter:
-                self.swarm.update_state_idx(i)
-                goal = Vector2(*self.swarm.des_path_pos[i][0])
-            goal_vector = goal - position
-            if absSq(goal_vector) > 1.0:
-                goal_vector = normalize(goal_vector)
-            self.simulator.setAgentPrefVelocity(i, goal_vector)
+            direction = Vector2(*self.swarm.des_path_pos[robot_id][0]) - position
+            if vector_length(direction) <= self.reach_dis_inter:
+                self.swarm.update_state_idx(robot_id)
+                direction = Vector2(*self.swarm.des_path_pos[robot_id][0]) - position
+            if absSq(direction) > 1.0:
+                direction = normalize(direction)
+            self.simulator.setAgentPrefVelocity(robot_id, direction)
 
     def reached_goal(self):
+        """Mark new arrivals and report whether every agent has arrived."""
         goals = self.simulator.goals_info
         for i, agent in enumerate(self.simulator.agents_):
             if agent.agent_exist_ and vector_length(agent.position_ - goals[i]) < self.reach_dis_goal:
@@ -168,47 +189,51 @@ class Simu_ORCA_flow:
         return not any(agent.agent_exist_ for agent in self.simulator.agents_)
 
     def update_state(self):
-        x_size, y_size = self.mapInfo.map_all.shape
-        for i, agent in enumerate(self.simulator.agents_):
+        cell_map = self.mapInfo.map_all
+        x_size, y_size = cell_map.shape
+        for robot_id, agent in enumerate(self.simulator.agents_):
             if not agent.agent_exist_:
                 continue
             position = agent.position_
-            self.swarm.pos_all[i] = [position.x_, position.y_]
+            self.swarm.pos_all[robot_id] = [position.x_, position.y_]
             x = position.x_ * self.resolution
             y = position.y_ * self.resolution
             if 0 <= x < x_size and 0 <= y < y_size:
-                cell_idx = self.mapInfo.map_all[int(x), int(y)]
+                cell_idx = cell_map[int(x), int(y)]
                 if cell_idx > 0:
-                    self.swarm.current_cell[i] = int(cell_idx)
+                    self.swarm.current_cell[robot_id] = int(cell_idx)
 
     def init_swarm_cell_node_state(self):
         self.swarm.current_cell = [self.mapInfo.start_cell] * self.swarm.robots_num
         self.swarm.goal_cell = [self.mapInfo.goal_cell] * self.swarm.robots_num
         self.swarm.set_start_goal_node(self.mapInfo.start_idx, self.mapInfo.end_idx)
 
-    def main(self, max_steps=2000):
+    def _step(self):
+        step = self.steps_completed + 1
+        # Use the pre-step state for snapshots and for planning at this step.
+        if self.save_plots and step % self.pic_time_gap == 0:
+            print(f"t={step}")
+            self.update_visualization(step)
+
+        self.update_state()
+        if step % REPLAN_INTERVAL_STEPS == 0:
+            self.flow_area_planner_run()
+
+        self.set_preferred_velocities()
+        self.simulator.doStep()
+        self.steps_completed = step
+
+        for robot_id, agent in enumerate(self.simulator.agents_):
+            if agent.agent_exist_:
+                position = [agent.position_.x_, agent.position_.y_]
+                if self.swarm.reached_waypoint(robot_id, position, self.simulator):
+                    self.swarm.update_state_idx(robot_id)
+
+    def run(self, max_steps=DEFAULT_MAX_STEPS):
+        """Advance up to max_steps additional steps, stopping when all robots arrive."""
         stop_at = self.steps_completed + max_steps
         while not self.reached_goal() and self.steps_completed < stop_at:
-            t = self.steps_completed + 1
-
-            if self.save_plots and t % self.pic_time_gap == 0:
-                print(f"t={t}")
-                self.update_visualization(t)
-
-            self.update_state()
-            if t % 20 == 0:
-                self.flow_area_planner_run()
-
-            self.set_preferred_velocities()
-            self.simulator.doStep()
-            self.steps_completed = t
-
-            for i, agent in enumerate(self.simulator.agents_):
-                if not agent.agent_exist_:
-                    continue
-                pos_i = [agent.position_.x_, agent.position_.y_]
-                if self.swarm.judge_reach_des(i, pos_i, self.simulator):
-                    self.swarm.update_state_idx(i)
+            self._step()
         if self.save_plots:
             self.update_visualization(self.steps_completed + 1)
 
@@ -218,19 +243,27 @@ class Simu_ORCA_flow:
         if self.output_dir is not None:
             print(f"Plots saved to {self.output_dir}")
 
+    # Keep the original entry points for existing experiment scripts.
+    init_simulation_area_planner = initialize
+    main = run
 
-def main():
+
+Simu_ORCA_flow = FlowSimulation
+
+
+def main(argv=None):
     default_map = Path(__file__).resolve().parent / "map_yaml" / "map-500-1.yaml"
     parser = argparse.ArgumentParser(description="Run the FlowPlanner and ORCA simulation.")
     parser.add_argument("maps", type=Path, nargs="*", help="YAML maps (default: map-500-1.yaml)")
     parser.add_argument("--no-plots", action="store_true", help="Skip generating plots and snapshots.")
     parser.add_argument("--robots", type=int, help="Use the first N agents in each map.")
-    parser.add_argument("--max-steps", type=int, default=2000, help="Step limit per map (default: 2000).")
+    parser.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS,
+                        help="Step limit per map (default: %(default)s).")
     parser.add_argument("--solver", choices=("highs", "gurobi"), default="highs",
                         help="Path selection solver (default: highs).")
     parser.add_argument("--solver-time-limit", type=float, default=2.0,
                         help="Solver time limit per scheduling call in seconds (default: 2).")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.robots is not None and args.robots < 1:
         parser.error("--robots must be positive")
     if args.max_steps < 0:
@@ -241,13 +274,13 @@ def main():
     for map_path in args.maps or [default_map]:
         print(f"\n========== Running map: {map_path} ==========")
         try:
-            simulation = Simu_ORCA_flow(
+            simulation = FlowSimulation(
                 map_path, save_plots=not args.no_plots, robot_limit=args.robots,
                 solver=args.solver, solver_time_limit=args.solver_time_limit,
             )
-            simulation.init_simulation_area_planner()
-            simulation.main(max_steps=args.max_steps)
-        except (ScenarioError, flow_main.PathSolverError) as error:
+            simulation.initialize()
+            simulation.run(max_steps=args.max_steps)
+        except (ScenarioError, PathSolverError) as error:
             parser.exit(1, f"{error}\n")
 
 

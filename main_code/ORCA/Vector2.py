@@ -1,11 +1,10 @@
 import math
-import time
 
 RVO_EPSILON = 0.00001
 
 
 class Vector2:
-      # A small constant for comparison, similar to C++ version
+    """A mutable two-dimensional vector with scalar and dot products."""
 
     def __init__(self, x=0.0, y=0.0):
         self.x_ = x
@@ -28,7 +27,6 @@ class Vector2:
             raise TypeError(f"Unsupported operand type(s) for *: 'Vector2' and '{type(other)}'")
 
     def __rmul__(self, other):
-        # 反向乘法，支持 scalar * Vector2
         if isinstance(other, (int, float)):
             return Vector2(self.x_ * other, self.y_ * other)
         else:
@@ -73,6 +71,7 @@ class Vector2:
 
 
 def abs(vector):
+    """Return the magnitude using the same product for vectors and scalars."""
     return math.sqrt(vector * vector)
 
 
@@ -98,7 +97,8 @@ def scalar_multiply(scalar, vector):
 
 
 if __name__ == "__main__":
-    v1 = Vector2(1234, 4456)
+    import time
+
     v2 = Vector2(5678, 3232)
 
     t1 = time.time()
@@ -112,19 +112,4 @@ if __name__ == "__main__":
 
     print(t2 - t1)
     print(t3 - t2)
-
-    # v3 = Vector2(4, 2)
-    #
-    # print(v1 + v2)
-    # print(v1 - v2)
-    # print(v1 * v2)
-    # print(v1 * 2)
-    # print(scalar_multiply(2, v1))
-    # print(v1 / 2)
-    # print(abs(v1))
-    # print(absSq(v1))
-    # print(det(v1, v2))
-    # print(leftOf(v1, v2, v3))
-    # print(normalize(v1))
-    # print(scalar_multiply(2, v1))
 

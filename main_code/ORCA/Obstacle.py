@@ -1,20 +1,16 @@
-from .Vector2 import *
+from .Vector2 import Vector2
 
 
 class Obstacle:
-    """
-    Defines static obstacles in the simulation.
-    """
+    """A vertex in a linked static obstacle ring."""
+
     def __init__(self):
-        """
-        Constructs a static obstacle instance.
-        """
         self.direction_ = Vector2()
         self.point_ = Vector2()
-        self.next_ = None  # Obstacle reference
-        self.previous_ = None  # Obstacle reference
-        self.id_ = 0  # Obstacle ID
-        self.isConvex_ = False  # Whether the obstacle is convex
+        self.next_ = None
+        self.previous_ = None
+        self.id_ = 0
+        self.isConvex_ = False
 
 
 

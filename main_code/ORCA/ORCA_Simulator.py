@@ -1,12 +1,14 @@
 import math
 
-from .KdTree import *
-from .Vector2 import *
-from .Agent import *
-from .Obstacle import *
+from .Agent import Agent
+from .KdTree import KdTree
+from .Obstacle import Obstacle
+from .Vector2 import Vector2, absSq, leftOf
 
 
 class ORCA_Simulator:
+    """Advance agents using the RVO2-style ORCA simulation API."""
+
     RVO_ERROR = float('inf')
 
     def __init__(self, timeStep=0.0, neighborDist=0.0, maxNeighbors=0, timeHorizon=0.0,
@@ -25,18 +27,10 @@ class ORCA_Simulator:
         self.globalTime_ = 0.0
         self.timeStep_ = timeStep
 
-        if velocity is None:
-            velocity = Vector2()
-
         if timeStep != 0.0:
-            self.defaultAgent_ = Agent()
-            self.defaultAgent_.maxNeighbors_ = maxNeighbors
-            self.defaultAgent_.maxSpeed_ = maxSpeed
-            self.defaultAgent_.neighborDist_ = neighborDist
-            self.defaultAgent_.radius_ = radius
-            self.defaultAgent_.timeHorizon_ = timeHorizon
-            self.defaultAgent_.timeHorizonObst_ = timeHorizonObst
-            self.defaultAgent_.velocity_ = velocity
+            ORCA_Simulator.setAgentDefaults(
+                self, neighborDist, maxNeighbors, timeHorizon, timeHorizonObst, radius, maxSpeed, velocity
+            )
 
     def __del__(self):
         if self.defaultAgent_:
@@ -62,40 +56,26 @@ class ORCA_Simulator:
 
     def addAgent(self, position, neighborDist=None, maxNeighbors=None, timeHorizon=None,
                  timeHorizonObst=None, radius=None, maxSpeed=None, velocity=None):
-        if self.defaultAgent_:
-            if neighborDist is None:
-                neighborDist = self.defaultAgent_.neighborDist_
-            if maxNeighbors is None:
-                maxNeighbors = self.defaultAgent_.maxNeighbors_
-            if timeHorizon is None:
-                timeHorizon = self.defaultAgent_.timeHorizon_
-            if timeHorizonObst is None:
-                timeHorizonObst = self.defaultAgent_.timeHorizonObst_
-            if radius is None:
-                radius = self.defaultAgent_.radius_
-            if maxSpeed is None:
-                maxSpeed = self.defaultAgent_.maxSpeed_
-            if velocity is None:
-                velocity = self.defaultAgent_.velocity_
+        """Add an agent, filling omitted parameters from the configured defaults."""
+        defaults = self.defaultAgent_
+        if not defaults:
+            return self.RVO_ERROR
 
-            agent = Agent()
-            agent.position_ = Vector2(position.x_, position.y_)
-            agent.velocity_ = velocity
-            agent.id_ = len(self.agents_)
-            agent.maxNeighbors_ = maxNeighbors
-            agent.maxSpeed_ = maxSpeed
-            agent.neighborDist_ = neighborDist
-            agent.radius_ = radius
-            agent.timeHorizon_ = timeHorizon
-            agent.timeHorizonObst_ = timeHorizonObst
-
-            # self.agents_[agent.id_] = agent
-            self.agents_.append(agent)
-
-            return len(self.agents_) - 1
-        return self.RVO_ERROR
+        agent = Agent()
+        agent.position_ = Vector2(position.x_, position.y_)
+        agent.velocity_ = defaults.velocity_ if velocity is None else velocity
+        agent.id_ = len(self.agents_)
+        agent.maxNeighbors_ = defaults.maxNeighbors_ if maxNeighbors is None else maxNeighbors
+        agent.maxSpeed_ = defaults.maxSpeed_ if maxSpeed is None else maxSpeed
+        agent.neighborDist_ = defaults.neighborDist_ if neighborDist is None else neighborDist
+        agent.radius_ = defaults.radius_ if radius is None else radius
+        agent.timeHorizon_ = defaults.timeHorizon_ if timeHorizon is None else timeHorizon
+        agent.timeHorizonObst_ = defaults.timeHorizonObst_ if timeHorizonObst is None else timeHorizonObst
+        self.agents_.append(agent)
+        return agent.id_
 
     def addObstacle(self, vertices):
+        """Register an obstacle ring and return its first vertex ID."""
         points = []
         for vertex in vertices:
             if not math.isfinite(vertex.x_) or not math.isfinite(vertex.y_):
@@ -127,6 +107,7 @@ class ORCA_Simulator:
         return first_id
 
     def doStep(self):
+        """Compute all velocities before updating any agent position."""
         self.kdTree_.buildAgentTree()
         for agent in self.agents_:
             if agent.agent_exist_:
@@ -239,12 +220,5 @@ class ORCA_Simulator:
         self.agents_[agentNo].velocity_ = velocity
 
     def obs_info_deal(self):
-        obs_new = []
-        for obs in self.obs_info:
-            vertices = []
-            for v in obs:
-                o = (v.x_, v.y_)
-                vertices.append(o)
-            obs_new.append(vertices)
-
-        self.obs_info = obs_new
+        """Convert obstacle vectors to coordinate pairs for plotting."""
+        self.obs_info = [[(vertex.x_, vertex.y_) for vertex in vertices] for vertices in self.obs_info]

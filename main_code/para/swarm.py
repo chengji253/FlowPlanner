@@ -7,9 +7,9 @@ else:
 
 
 class Swarm:
+    """Hold robot state in parallel lists indexed by the scenario's agent order."""
 
     def __init__(self, pic_name, *, robot_limit=None):
-
         self.pic_name = pic_name
 
         self.start_ave_pos = None
@@ -24,19 +24,17 @@ class Swarm:
         self.goal_node = None
         self.start_node = None
 
-        # The current robot needs to go to the des pos algorithm, which is advanced based on this.
+        # The next node and position are the heads of the remaining paths.
         self.des_node = None
         self.des_pos = None
 
-        # The robot needs to go to a series of subsequent des node pos
         self.des_path_node = None
         self.des_path_pos = None
 
         self.V_all = None
         self.v_max = None
 
-        # Upon reaching the destination, the robot no longer considers
-        # its collision avoidance requirements and disappears by default.
+        # Arrived robots no longer participate in planning or collision avoidance.
         self.robot_exist = None
 
         self.L_predictive = 15
@@ -69,54 +67,58 @@ class Swarm:
         self.previous_node = [start_idx] * self.robots_num
 
     def para_set_planner_Other_planner(self):
-        des_pos = []
-        for i in range(self.robots_num):
-            pos = self.des_path_pos[i][0]
-            des_pos.append(pos)
-        self.des_pos = des_pos
+        """Refresh position targets for external planners that only supply coordinates."""
+        self.des_pos = [self.des_path_pos[robot_id][0] for robot_id in range(self.robots_num)]
 
-    def para_set_planner(self):
+    def refresh_waypoint_targets(self):
+        """Set final waypoints to individual goals and refresh each current target."""
         for i in range(self.robots_num):
             self.des_path_pos[i][-1] = self.goal_pos[i]
         self.des_pos = [path[0] for path in self.des_path_pos]
         self.des_node = [path[0] for path in self.des_path_node]
 
+    para_set_planner = refresh_waypoint_targets
+
     def del_des_path_first(self):
-        for i in range(self.robots_num):
-            if len(self.des_path_node[i]) > 1:
-                del self.des_path_node[i][0]
-                del self.des_path_pos[i][0]
-                if self.des_node is not None:
-                    self.des_node[i] = self.des_path_node[i][0]
-                if self.des_pos is not None:
-                    self.des_pos[i] = self.des_path_pos[i][0]
+        """Advance every path with an intermediate waypoint still pending."""
+        for robot_id in range(self.robots_num):
+            self._discard_first_waypoint(robot_id)
 
     def update_state_idx(self, idx):
+        """Record the reached node and advance the robot's target."""
         if self.des_node is None:
             self.current_node[idx] = self.goal_node[idx]
-        else:
-            self.current_node[idx] = self.des_node[idx]
-            self.previous_node[idx] = self.des_node[idx]
-            if len(self.des_path_node[idx]) > 1:
-                del self.des_path_node[idx][0]
-                del self.des_path_pos[idx][0]
-                self.des_pos[idx] = self.des_path_pos[idx][0]
-                self.des_node[idx] = self.des_path_node[idx][0]
+            return
+        reached_node = self.des_node[idx]
+        self.current_node[idx] = reached_node
+        self.previous_node[idx] = reached_node
+        self._discard_first_waypoint(idx)
 
-    def judge_reach_des(self, i, pos_i, simulator):
-        if self.des_pos[i][0] == self.goal_pos[i][0] and self.des_pos[i][1] == self.goal_pos[i][1]:
-            # des is goal
-            if self.reach(pos_i, self.des_pos[i], self.reach_dis_goal):
-                self.mark_robot_arrived(i, simulator)
-                return True
-            else:
-                return False
-        else:
-            # des is not goal
-            if self.reach(pos_i, self.des_pos[i], self.reach_dis_inter):
-                return True
-            else:
-                return False
+    def _discard_first_waypoint(self, robot_id):
+        node_path = self.des_path_node[robot_id]
+        if len(node_path) <= 1:
+            return
+        position_path = self.des_path_pos[robot_id]
+        del node_path[0]
+        del position_path[0]
+        if self.des_node is not None:
+            self.des_node[robot_id] = node_path[0]
+        if self.des_pos is not None:
+            self.des_pos[robot_id] = position_path[0]
+
+    def reached_waypoint(self, i, pos_i, simulator):
+        """Check the target radius and mark the robot inactive at its goal."""
+        target = self.des_pos[i]
+        goal = self.goal_pos[i]
+        is_goal = target[0] == goal[0] and target[1] == goal[1]
+        radius = self.reach_dis_goal if is_goal else self.reach_dis_inter
+        if not self.reach(pos_i, target, radius):
+            return False
+        if is_goal:
+            self.mark_robot_arrived(i, simulator)
+        return True
+
+    judge_reach_des = reached_waypoint
 
     def mark_robot_arrived(self, i, simulator):
         agent = simulator.agents_[i]
@@ -142,10 +144,7 @@ class Swarm:
         return [sum_x / num, sum_y / num]
 
     def reach(self, p1, p2, bound=0.2):
-        if self.distance(p1, p2) < bound:
-            return True
-        else:
-            return False
+        return self.distance(p1, p2) < bound
 
     def distance(self, pose1, pose2):
         return math.sqrt((pose1[0] - pose2[0]) ** 2 + (pose1[1] - pose2[1]) ** 2)

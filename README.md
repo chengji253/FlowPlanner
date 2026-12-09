@@ -89,6 +89,14 @@ Use a full academic or commercial Gurobi license to run the 500-robot maps with 
 python -m unittest discover -s tests
 ```
 
+### Source layout
+
+- `main_code/Simu_ORCA_flow.py` connects the simulator and scheduler. Python scripts can use `FlowSimulation.initialize()` and `FlowSimulation.run()`.
+- `main_code/para/swarm.py` tracks per-robot state, waypoints, and scenario parameters.
+- `main_code/map_info/` reads scenarios, decomposes the map, and builds the planning graph.
+- `main_code/flow_planner/` predicts congestion, selects paths, and assigns crossing positions.
+- `main_code/ORCA/` contains local collision avoidance and simulation plotting.
+
 ## ⚓ ORCA Python Environment
 
 We provide a clean ORCA Python environment that you can use as a foundation to build your own planner.

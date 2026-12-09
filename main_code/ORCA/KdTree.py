@@ -1,11 +1,12 @@
-from .Vector2 import *
-from .Obstacle import *
-import copy
+from .Obstacle import Obstacle
+from .Vector2 import RVO_EPSILON, absSq, det, leftOf
 
 RVO_MAX_LEAF_SIZE = 10
 
 
 class AgentTreeNode:
+    """A bounding box and the agent slice it covers."""
+
     def __init__(self):
         self.begin = 0
         self.end = 0
@@ -16,15 +17,20 @@ class AgentTreeNode:
         self.minX = 0.0
         self.minY = 0.0
 
+    def distance_sq(self, position):
+        """Return the squared distance from a position to the bounding box."""
+        below_x = max(0.0, self.minX - position.x_)
+        above_x = max(0.0, position.x_ - self.maxX)
+        below_y = max(0.0, self.minY - position.y_)
+        above_y = max(0.0, position.y_ - self.maxY)
+        return below_x * below_x + above_x * above_x + below_y * below_y + above_y * above_y
+
 
 class ObstacleTreeNode:
     def __init__(self):
-        self.obstacle_num = None
-        self.left_obs_tree_node = None
-        self.right_obs_tree_node = None
-
-    def __del__(self):
-        pass
+        self.obstacle = None
+        self.left = None
+        self.right = None
 
 
 class KdTree:
@@ -48,47 +54,50 @@ class KdTree:
             self.buildAgentTreeRecursive(0, num_agents, 0)
 
     def buildAgentTreeRecursive(self, begin, end, node):
-        self.agentTree_[node].begin = begin
-        self.agentTree_[node].end = end
-        self.agentTree_[node].minX = self.agentTree_[node].maxX = self.agents_[begin].position_.x_
-        self.agentTree_[node].minY = self.agentTree_[node].maxY = self.agents_[begin].position_.y_
+        bounds = self.agentTree_[node]
+        agents = self.agents_
+        bounds.begin = begin
+        bounds.end = end
+        position = agents[begin].position_
+        bounds.minX = bounds.maxX = position.x_
+        bounds.minY = bounds.maxY = position.y_
 
         for i in range(begin + 1, end):
-            self.agentTree_[node].maxX = max(self.agentTree_[node].maxX, self.agents_[i].position_.x_)
-            self.agentTree_[node].minX = min(self.agentTree_[node].minX, self.agents_[i].position_.x_)
-            self.agentTree_[node].maxY = max(self.agentTree_[node].maxY, self.agents_[i].position_.y_)
-            self.agentTree_[node].minY = min(self.agentTree_[node].minY, self.agents_[i].position_.y_)
+            position = agents[i].position_
+            bounds.maxX = max(bounds.maxX, position.x_)
+            bounds.minX = min(bounds.minX, position.x_)
+            bounds.maxY = max(bounds.maxY, position.y_)
+            bounds.minY = min(bounds.minY, position.y_)
 
-        if end - begin > RVO_MAX_LEAF_SIZE:
-            isVertical = self.agentTree_[node].maxX - self.agentTree_[node].minX > \
-                         self.agentTree_[node].maxY - self.agentTree_[node].minY
-            splitValue = \
-                0.5 * (self.agentTree_[node].maxX + self.agentTree_[node].minX) \
-                    if isVertical else 0.5 * (self.agentTree_[node].maxY + self.agentTree_[node].minY)
+        if end - begin <= RVO_MAX_LEAF_SIZE:
+            return
 
-            left = begin
-            right = end
+        # Partition in place along the longest side of the bounding box.
+        if bounds.maxX - bounds.minX > bounds.maxY - bounds.minY:
+            axis = "x_"
+            split = 0.5 * (bounds.maxX + bounds.minX)
+        else:
+            axis = "y_"
+            split = 0.5 * (bounds.maxY + bounds.minY)
 
-            while left < right:
-                while left < right and \
-                        ((isVertical and self.agents_[left].position_.x_ < splitValue) or (not isVertical and self.agents_[left].position_.y_ < splitValue)):
-                    left += 1
-                while right > left and \
-                        ((isVertical and self.agents_[right - 1].position_.x_ >= splitValue) or (not isVertical and self.agents_[right - 1].position_.y_ >= splitValue)):
-                    right -= 1
-                if left < right:
-                    self.agents_[left], self.agents_[right - 1] = self.agents_[right - 1], self.agents_[left]
-                    left += 1
-                    right -= 1
-            if left == begin or left == end:
-                # Identical coordinates can leave the spatial split empty on one side.
-                left = (begin + end) // 2
+        left, right = begin, end
+        while left < right:
+            while left < right and getattr(agents[left].position_, axis) < split:
+                left += 1
+            while right > left and getattr(agents[right - 1].position_, axis) >= split:
+                right -= 1
+            if left < right:
+                agents[left], agents[right - 1] = agents[right - 1], agents[left]
+                left += 1
+                right -= 1
+        if left == begin or left == end:
+            # Fall back to two nonempty slices when the spatial split is one-sided.
+            left = (begin + end) // 2
 
-            self.agentTree_[node].left = node + 1
-            self.agentTree_[node].right = node + 2 * (left - begin)
-
-            self.buildAgentTreeRecursive(begin, left, self.agentTree_[node].left)
-            self.buildAgentTreeRecursive(left, end, self.agentTree_[node].right)
+        bounds.left = node + 1
+        bounds.right = node + 2 * (left - begin)
+        self.buildAgentTreeRecursive(begin, left, bounds.left)
+        self.buildAgentTreeRecursive(left, end, bounds.right)
 
     def buildObstacleTree(self):
         self.deleteObstacleTree(self.obstacleTree_)
@@ -147,7 +156,7 @@ class KdTree:
                     else:
                         t = det(obstacleI2.point_ - obstacleI1.point_, obstacleJ1.point_ - obstacleI1.point_) / det(obstacleI2.point_ - obstacleI1.point_, obstacleJ1.point_ - obstacleJ2.point_)
                         splitPoint = obstacleJ1.point_ + t * (obstacleJ2.point_ - obstacleJ1.point_)
-                        newObstacle = Obstacle()  # 假设Obstacle类已定义
+                        newObstacle = Obstacle()
                         newObstacle.direction_ = obstacleJ1.direction_
                         newObstacle.point_ = splitPoint
                         newObstacle.next_ = obstacleJ2
@@ -187,29 +196,25 @@ class KdTree:
             del node
 
     def queryAgentTreeRecursive(self, agent, rangeSq, node):
-        if self.agentTree_[node].end - self.agentTree_[node].begin <= RVO_MAX_LEAF_SIZE:
-            for i in range(self.agentTree_[node].begin, self.agentTree_[node].end):
+        bounds = self.agentTree_[node]
+        if bounds.end - bounds.begin <= RVO_MAX_LEAF_SIZE:
+            for i in range(bounds.begin, bounds.end):
                 rangeSq = agent.insertAgentNeighbor(self.agents_[i], rangeSq)
+            return rangeSq
+
+        left_distance = self.agentTree_[bounds.left].distance_sq(agent.position_)
+        right_distance = self.agentTree_[bounds.right].distance_sq(agent.position_)
+        # Query the nearer child first, breaking ties in favor of the right child.
+        if left_distance < right_distance:
+            near_node, near_distance = bounds.left, left_distance
+            far_node, far_distance = bounds.right, right_distance
         else:
-            distLeftMinX = max(0.0, self.agentTree_[self.agentTree_[node].left].minX - agent.position_.x_)
-            distLeftMaxX = max(0.0, agent.position_.x_ - self.agentTree_[self.agentTree_[node].left].maxX)
-            distLeftMinY = max(0.0, self.agentTree_[self.agentTree_[node].left].minY - agent.position_.y_)
-            distLeftMaxY = max(0.0, agent.position_.y_ - self.agentTree_[self.agentTree_[node].left].maxY)
-            distSqLeft = distLeftMinX * distLeftMinX + distLeftMaxX * distLeftMaxX + distLeftMinY * distLeftMinY + distLeftMaxY * distLeftMaxY
-            distRightMinX = max(0.0, self.agentTree_[self.agentTree_[node].right].minX - agent.position_.x_)
-            distRightMaxX = max(0.0, agent.position_.x_ - self.agentTree_[self.agentTree_[node].right].maxX)
-            distRightMinY = max(0.0, self.agentTree_[self.agentTree_[node].right].minY - agent.position_.y_)
-            distRightMaxY = max(0.0, agent.position_.y_ - self.agentTree_[self.agentTree_[node].right].maxY)
-            distSqRight = distRightMinX * distRightMinX + distRightMaxX * distRightMaxX + distRightMinY * distRightMinY + distRightMaxY * distRightMaxY
-            if distSqLeft < distSqRight:
-                if distSqLeft < rangeSq:
-                    rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].left)
-                    if distSqRight < rangeSq:
-                        rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].right)
-            elif distSqRight < rangeSq:
-                rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].right)
-                if distSqLeft < rangeSq:
-                    rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, self.agentTree_[node].left)
+            near_node, near_distance = bounds.right, right_distance
+            far_node, far_distance = bounds.left, left_distance
+        if near_distance < rangeSq:
+            rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, near_node)
+            if far_distance < rangeSq:
+                rangeSq = self.queryAgentTreeRecursive(agent, rangeSq, far_node)
         return rangeSq
 
     def queryObstacleTreeRecursive(self, agent, rangeSq, node):

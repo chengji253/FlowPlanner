@@ -1,12 +1,14 @@
+from itertools import groupby
 import logging
 import math
 from pathlib import Path
 
-from matplotlib.patches import Circle
-import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.patches import Circle
 import networkx as nx
+import numpy as np
 from scipy.ndimage import binary_dilation
+
 if __package__ == "map_info":
     from pathfinding.dijkstra import Dijkstra
 else:
@@ -148,162 +150,109 @@ class MapInfo:
             self.cell_dict[bcd_out_im[x, y]].append([x, y])
 
     def edge_info_build(self):
-        for idx, edge in self.edge_all_adj.items():
-            # print("edge=" + str(idx))
+        """Attach the sampled congestion areas to each directed edge."""
+        for edge in self.edge_all_adj.values():
             start_node = edge['start']
             end_node = edge['end']
-            if start_node == self.start_node:
-                start_pos = self.node_start_end_adj[start_node]['pos']
-            else:
-                start_pos = self.node_all_adj[start_node]['pos']
-            if end_node == self.end_node:
-                end_pos = self.node_start_end_adj[end_node]['pos']
-            else:
-                end_pos = self.node_all_adj[end_node]['pos']
-
-            result = self.find_path_area_len(start_pos, end_pos, self.area_map)
-            # print(result)
-            self.edge_all_adj[idx]['area_info'] = result
+            start_nodes = self.node_start_end_adj if start_node == self.start_node else self.node_all_adj
+            end_nodes = self.node_start_end_adj if end_node == self.end_node else self.node_all_adj
+            edge['area_info'] = self.find_path_area_len(
+                start_nodes[start_node]['pos'], end_nodes[end_node]['pos'], self.area_map
+            )
 
     def find_path_area_len(self, start_pos, end_pos, map_n):
-        y1, x1 = start_pos  # row, column
-        y2, x2 = end_pos
+        """Return the lengths of consecutive runs of sampled areas on a segment."""
+        start_row, start_col = start_pos
+        end_row, end_col = end_pos
+        rows, cols = map_n.shape
 
-        height, width = map_n.shape
-
-        if not (0 <= x1 < width and 0 <= y1 < height and
-                0 <= x2 < width and 0 <= y2 < height):
+        if not (0 <= start_row < rows and 0 <= end_row < rows and
+                0 <= start_col < cols and 0 <= end_col < cols):
             raise ValueError("Coordinates out of map bounds")
 
-        dx = x2 - x1
-        dy = y2 - y1
-        if dx == 0 and dy == 0:
-            x = min(round(x1), width - 1)
-            y = min(round(y1), height - 1)
-            return [(map_n[y, x], 0.0)]
+        delta_col = end_col - start_col
+        delta_row = end_row - start_row
+        if delta_col == 0 and delta_row == 0:
+            col = min(round(start_col), cols - 1)
+            row = min(round(start_row), rows - 1)
+            return [(map_n[row, col], 0.0)]
 
-        steps = int(max(abs(dx), abs(dy))) + 1
+        steps = int(max(abs(delta_col), abs(delta_row))) + 1
+        col_step = delta_col / steps
+        row_step = delta_row / steps
+        samples = []
+        for step in range(steps + 1):
+            col = min(max(int(round(start_col + col_step * step)), 0), cols - 1)
+            row = min(max(int(round(start_row + row_step * step)), 0), rows - 1)
+            samples.append((col, row, map_n[row, col]))
 
-        x_step = dx / steps
-        y_step = dy / steps
+        area_lengths = []
+        # Measure each run independently using distances between its own samples.
+        for area_id, run in groupby(samples, key=lambda sample: sample[2]):
+            previous_col, previous_row, _ = next(run)
+            length = 0
+            for col, row, _ in run:
+                length += np.sqrt((col - previous_col) ** 2 + (row - previous_row) ** 2)
+                previous_col, previous_row = col, row
+            if length > 0 and area_id != 0:
+                area_lengths.append((area_id, round(length, 2)))
 
-        points = []
-        for i in range(steps + 1):
-            x = int(round(x1 + x_step * i))
-            y = int(round(y1 + y_step * i))
-            # 确保不超出边界
-            x = min(max(x, 0), width - 1)
-            y = min(max(y, 0), height - 1)
-            points.append((x, y, map_n[y, x]))
-
-        result = []
-        current_value = points[0][2]
-        segment_start = 0
-
-        for i in range(1, len(points)):
-            if points[i][2] != current_value:
-                segment_end = i
-                segment_points = points[segment_start:segment_end]
-                segment_length = 0
-                for j in range(len(segment_points) - 1):
-                    x1, y1 = segment_points[j][0], segment_points[j][1]
-                    x2, y2 = segment_points[j + 1][0], segment_points[j + 1][1]
-                    segment_length += np.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
-                if segment_length > 0 and current_value != 0:
-                    result.append((current_value, round(segment_length, 2)))
-
-                current_value = points[i][2]
-                segment_start = i
-
-        if segment_start < len(points):
-            segment_points = points[segment_start:]
-            segment_length = 0
-            for j in range(len(segment_points) - 1):
-                x1, y1 = segment_points[j][0], segment_points[j][1]
-                x2, y2 = segment_points[j + 1][0], segment_points[j + 1][1]
-                segment_length += np.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
-            if segment_length > 0 and current_value != 0:
-                result.append((current_value, round(segment_length, 2)))
-
-        return result
+        return area_lengths
 
     def subdivide_cells(self, min_width=3, min_height=3):
-        new_cell_dict = {}
-        new_map = np.zeros_like(self.map_all)
-        current_value = 1
+        """Partition internal cells into labeled areas for congestion prediction."""
+        areas = []
+        last_cell = len(self.cell_dict) - 1
+        for cell_id, coordinates in self.cell_dict.items():
+            if cell_id == 0 or cell_id == last_cell:
+                areas.append(coordinates.copy())
+            elif coordinates:
+                areas.extend(self._partition_cell(coordinates, min_width, min_height))
 
-        for cell_value, coordinates in self.cell_dict.items():
-            if cell_value == 0 or cell_value == len(self.cell_dict) - 1:
-                new_cell_dict[current_value] = coordinates.copy()
-                for x, y in coordinates:
-                    new_map[x, y] = current_value
-                current_value += 1
-                continue
-            if not coordinates:
-                continue
+        self.area_dict = dict(enumerate(areas, start=1))
+        self.area_map = np.zeros_like(self.map_all)
+        for area_id, coordinates in self.area_dict.items():
+            for x, y in coordinates:
+                self.area_map[x, y] = area_id
+        self.area_capacity = {area_id: len(coordinates) for area_id, coordinates in self.area_dict.items()}
 
-            coords_array = np.array(coordinates)
-            min_x, min_y = coords_array.min(axis=0)
-            max_x, max_y = coords_array.max(axis=0)
+    def _partition_cell(self, coordinates, min_width, min_height):
+        """Yield nonempty tiles ordered by their x coordinate, then y."""
+        points = np.array(coordinates)
+        min_x, min_y = points.min(axis=0)
+        max_x, max_y = points.max(axis=0)
 
-            cell_width = max_x - min_x + 1
-            cell_height = max_y - min_y + 1
+        cell_width = max_x - min_x + 1
+        cell_height = max_y - min_y + 1
 
-            if cell_width < min_width and cell_height < min_height:
-                new_cell_dict[current_value] = coordinates.copy()
-                for x, y in coordinates:
-                    new_map[x, y] = current_value
-                current_value += 1
-                continue
-            elif cell_width < min_width and cell_height >= min_height * 3:
-                horizontal_splits = 1
-                vertical_splits = max(1, int(cell_height / min_height))
-            elif cell_height < min_height and cell_width >= min_width * 3:
-                horizontal_splits = max(1, int(cell_width / min_width))
-                vertical_splits = 1
-            else:
-                horizontal_splits = max(1, int(cell_width / min_width))
-                vertical_splits = max(1, int(cell_height / min_height))
+        if cell_width < min_width and cell_height < min_height:
+            yield coordinates.copy()
+            return
 
-            width = cell_width / horizontal_splits
-            height = cell_height / vertical_splits
-            coordinate_set = {tuple(point) for point in coordinates}
+        if cell_width < min_width and cell_height >= min_height * 3:
+            horizontal_splits = 1
+            vertical_splits = max(1, int(cell_height / min_height))
+        elif cell_height < min_height and cell_width >= min_width * 3:
+            horizontal_splits = max(1, int(cell_width / min_width))
+            vertical_splits = 1
+        else:
+            horizontal_splits = max(1, int(cell_width / min_width))
+            vertical_splits = max(1, int(cell_height / min_height))
 
-            for i in range(horizontal_splits):
-                for j in range(vertical_splits):
-                    x_start = int(min_x + i * width)
-                    x_end = int(min_x + (i + 1) * width)
-                    y_start = int(min_y + j * height)
-                    y_end = int(min_y + (j + 1) * height)
+        width = cell_width / horizontal_splits
+        height = cell_height / vertical_splits
+        cell_points = {tuple(point) for point in coordinates}
 
-                    new_cell_coords = []
-                    for x in range(x_start, x_end):
-                        for y in range(y_start, y_end):
-                            if (x, y) in coordinate_set:
-                                new_cell_coords.append([x, y])
-                                new_map[x, y] = current_value
-
-                    if new_cell_coords:
-                        new_cell_dict[current_value] = new_cell_coords
-                        current_value += 1
-
-        # self.cell_dict = new_cell_dict
-        self.area_map = new_map
-        self.area_dict = new_cell_dict
-
-        self.area_capacity = {}
-        for idx, area in self.area_dict.items():
-            self.area_capacity[idx] = len(area)
-
-        # self.draw_separate_cell(new_map, current_value)
-        # self.draw_separate_cell(new_map, current_value)
-
-        # self.map_01 = copy.deepcopy(new_map)
-        # self.map_01[self.map_01 >= 1] = 0  # Free space
-        # self.map_01[self.map_01 == 0] = 1  # Obstacles
-
-        # structure_element = np.ones((3, 3))
-        # self.dilated_map = binary_dilation(self.map_01, structure=structure_element).astype(self.map_01.dtype)
+        for column in range(horizontal_splits):
+            x_start = int(min_x + column * width)
+            x_end = int(min_x + (column + 1) * width)
+            for row in range(vertical_splits):
+                y_start = int(min_y + row * height)
+                y_end = int(min_y + (row + 1) * height)
+                tile = [[x, y] for x in range(x_start, x_end) for y in range(y_start, y_end)
+                        if (x, y) in cell_points]
+                if tile:
+                    yield tile
 
     def input_map_yaml_file(self):
         """Parse YAML file for map data."""
@@ -516,58 +465,51 @@ class MapInfo:
 
     # --- Network Construction Methods ---
     def adj_net_construct(self):
-        """Construct adj network."""
-        # Add nodes at cell boundaries
-        inter_node_list = []
-        for i in range(1, len(self.cell_info) + 1):
-            cell_n = self.cell_info[i]
-            up_cell = cell_n['up_cell']
-            up_edge = [cell_n['left_up'], cell_n['right_up']]
-            if cell_n['inter_exist']:
-                inter_line = [cell_n['inter_left'], cell_n['inter_right']]
-                self.add_new_node_one(cell_n, inter_line, cell_n, inter_line)
-                # self.add_new_node_only_one(cell_n, inter_line, cell_n, inter_line)
+        """Build the directed graph of transitions between cell boundaries."""
+        self._add_boundary_nodes()
 
-            if up_cell:
-                for cell_id in up_cell:
-                    up_cell_info = self.cell_info[cell_id]
-                    up_cell_down_edge = [up_cell_info['left_down'], up_cell_info['right_down']]
-                    self.add_new_node_one(cell_n, up_edge, up_cell_info, up_cell_down_edge)
-                    # self.add_new_node_only_one(cell_n, up_edge, up_cell_info, up_cell_down_edge)
-
-        # Identify intermediate nodes
-        for i, node in self.node_all_adj.items():
+        intermediate_nodes = []
+        for node_id, node in self.node_all_adj.items():
             if (len(node['cell_up_set']) == 1 and len(node['cell_down_set']) == 1 and
                     node['cell_up_set'] == node['cell_down_set']):
-                inter_node_list.append([i, node['cell_up_set']])
+                intermediate_nodes.append([node_id, node['cell_up_set']])
 
-        # Add edges between nodes
-        for i in range(len(self.node_all_adj)):
-            cell_up_set_i = self.node_all_adj[i]['cell_up_set']
-            for cell_i in cell_up_set_i:
-                if not self.cell_info[cell_i]['inter_exist']:
-                    for j in range(len(self.node_all_adj)):
-                        if cell_i in self.node_all_adj[j]['cell_down_set']:
-                            self.add_new_edge(i, j, True)
-                            # self.add_new_edge(i, j)
+        # Connect cell entries directly to exits or via interior nodes.
+        for entry in range(len(self.node_all_adj)):
+            for cell_id in self.node_all_adj[entry]['cell_up_set']:
+                if self.cell_info[cell_id]['inter_exist']:
+                    for interior in self.find_cell_inter_node(intermediate_nodes, cell_id):
+                        if interior != entry:
+                            self.add_new_edge(entry, interior, True)
                 else:
-                    inter_node_all = self.find_cell_inter_node(inter_node_list, cell_i)
-                    for inter_node in inter_node_all:
-                        if inter_node != i:
-                            self.add_new_edge(i, inter_node, True)
-                            # self.add_new_edge(i, inter_node)
+                    for exit_node in range(len(self.node_all_adj)):
+                        if cell_id in self.node_all_adj[exit_node]['cell_down_set']:
+                            self.add_new_edge(entry, exit_node, True)
 
-        for i in range(len(self.node_all_adj)):
-            cell_down_set_i = self.node_all_adj[i]['cell_down_set']
-            for cell_i in cell_down_set_i:
-                if self.cell_info[cell_i]['inter_exist']:
-                    inter_node_all = self.find_cell_inter_node(inter_node_list, cell_i)
-                    for inter_node in inter_node_all:
-                        if inter_node != i:
-                            self.add_new_edge(inter_node, i, True)
+        # Add outgoing edges from interior nodes in a separate pass.
+        for exit_node in range(len(self.node_all_adj)):
+            for cell_id in self.node_all_adj[exit_node]['cell_down_set']:
+                if self.cell_info[cell_id]['inter_exist']:
+                    for interior in self.find_cell_inter_node(intermediate_nodes, cell_id):
+                        if interior != exit_node:
+                            self.add_new_edge(interior, exit_node, True)
 
-        # Add start and end nodes
         self._add_start_end_nodes_adj()
+
+    def _add_boundary_nodes(self):
+        """Place selectable waypoints on shared boundaries and interior cuts."""
+        for cell_id in range(1, len(self.cell_info) + 1):
+            cell = self.cell_info[cell_id]
+            upper_neighbors = cell['up_cell']
+            upper_edge = [cell['left_up'], cell['right_up']]
+            if cell['inter_exist']:
+                interior_edge = [cell['inter_left'], cell['inter_right']]
+                self.add_new_node_one(cell, interior_edge, cell, interior_edge)
+
+            for neighbor_id in upper_neighbors:
+                neighbor = self.cell_info[neighbor_id]
+                lower_edge = [neighbor['left_down'], neighbor['right_down']]
+                self.add_new_node_one(cell, upper_edge, neighbor, lower_edge)
 
     def _add_start_end_nodes_adj(self, use_swarm_positions=False):
         """Add start and end nodes to the network."""
@@ -595,23 +537,23 @@ class MapInfo:
                     {'capacity': ca, 'dis': dis, 'start': i, 'end': node_sum + 1}
 
     def add_new_node_only_one(self, cell_n, cell_n_edge, cell_m, cell_m_edge):
-        """Add a single node at the midpoint of overlapping edges."""
-        over_p1, over_p2 = self.overlap_segment(cell_n_edge[0], cell_n_edge[1], cell_m_edge[0], cell_m_edge[1])
-        if over_p1 is None:
-            return
-        node_option_pos = self.calculate_discrete_positions(over_p1, over_p2, self.safety_dis)
-        if len(node_option_pos) != 0:
+        """Represent all candidate positions on a shared edge with one node."""
+        node_option_pos = self._shared_edge_positions(cell_n_edge, cell_m_edge)
+        if len(node_option_pos):
             self.create_new_node(cell_n, cell_m, node_option_pos)
 
     def add_new_node_one(self, cell_n, cell_n_edge, cell_m, cell_m_edge):
-        """Add nodes along overlapping edges with partitioning."""
-        over_p1, over_p2 = self.overlap_segment(cell_n_edge[0], cell_n_edge[1], cell_m_edge[0], cell_m_edge[1])
-        if over_p1 is None:
-            return
-        node_option_pos = self.calculate_discrete_positions(over_p1, over_p2, self.safety_dis)
-        partition = 4
-        for i in range(0, len(node_option_pos), partition):
-            self.create_new_node(cell_n, cell_m, node_option_pos[i:i + partition], True)
+        """Group candidate positions on a shared edge into nodes of up to four."""
+        positions = self._shared_edge_positions(cell_n_edge, cell_m_edge)
+        positions_per_node = 4
+        for first in range(0, len(positions), positions_per_node):
+            self.create_new_node(cell_n, cell_m, positions[first:first + positions_per_node], True)
+
+    def _shared_edge_positions(self, first_edge, second_edge):
+        start, end = self.overlap_segment(first_edge[0], first_edge[1], second_edge[0], second_edge[1])
+        if start is None:
+            return []
+        return self.calculate_discrete_positions(start, end, self.safety_dis)
 
     def create_new_node(self, cell_n, cell_m, node_option_pos, use_adj=False):
         """Create a new node with given position options."""
@@ -631,18 +573,12 @@ class MapInfo:
 
     def add_new_edge(self, i, j, use_adj=False):
         """Add an edge between two nodes with computed capacity."""
-
-        target_dict = self.edge_all_adj
-        node_all = self.node_all_adj
-
-        dis = self.list_distance(node_all[i]['pos'], node_all[j]['pos'])
-        capacity_n = self.compute_edge_capacity(i, j, use_adj)
-        target_dict[f"{i},{j}"] = {'capacity': capacity_n, 'dis': dis, 'start': i, 'end': j}
-        if i in self.node_to_neighborNode:
-            self.node_to_neighborNode[i].add(j)
-        else:
-            self.node_to_neighborNode[i] = set()
-            self.node_to_neighborNode[i].add(j)
+        source = self.node_all_adj[i]['pos']
+        destination = self.node_all_adj[j]['pos']
+        length = self.list_distance(source, destination)
+        capacity = self.compute_edge_capacity(i, j, use_adj)
+        self.edge_all_adj[f"{i},{j}"] = {'capacity': capacity, 'dis': length, 'start': i, 'end': j}
+        self.node_to_neighborNode.setdefault(i, set()).add(j)
 
     def construct_dijkstra(self):
         """Construct Dijkstra's adjacency list from edges."""
@@ -651,7 +587,6 @@ class MapInfo:
             node_start, node_end = map(int, edge.split(','))
             dis = round(info['dis'], 2)
             graph_edges.append([node_start, node_end, dis])
-            # graph_edges.append([node_end, node_start, dis])
         self.dijkstra.init_node_edges(graph_edges)
         self.dijkstra_result.clear()
 
@@ -737,11 +672,8 @@ class MapInfo:
             G.add_edge(node_start, node_end, capacity=info['capacity'])
 
         fig, ax = plt.subplots(figsize=(10, 8))
-        
-        for i in range(len(self.node_all_adj)):
-            node_pos_set = self.node_all_adj[i]['node_option_pos']
-            for j in range(len(node_pos_set)):
-                pos = node_pos_set[j]
+        for node_id in range(len(self.node_all_adj)):
+            for pos in self.node_all_adj[node_id]['node_option_pos']:
                 radius = self.swarm.robot_radius
                 circle = Circle((pos[0], pos[1]), radius, fill=False, edgecolor='r', linewidth=2)
                 ax.add_patch(circle)
@@ -750,74 +682,45 @@ class MapInfo:
         nx.draw(G, pos, ax=ax, with_labels=True, node_color='skyblue', node_size=30, edge_color='k', width=0.2,
                 style='dashed')
         ax.axis('equal')
-        # plt.show()
         fig.savefig(filename, dpi=300)
         plt.close(fig)
 
     def draw_separate_cell(self, separate_map, cells_number, filename="cell_map.png"):
-        """Display decomposed cells with nodes."""
-        # separate_map = self.bcd_out_im
-        # cells = self.bcd_out_cells
-        fig, ax = plt.subplots(figsize=(10, 8))
-        display_img = np.random.randint(0, 255, (*separate_map.shape, 3), dtype=np.uint8)
-        for cell_id in range(cells_number + 1):
-            display_img[separate_map == cell_id] = np.random.randint(0, 255, 3)
-        display_img[separate_map == 0] = [0, 0, 0]
-
-        for idx, cell in self.cell_info.items():
-            pos = cell['pos']
-            value = cell['idx']
-            name = 'Ce' + str(value)
-            ax.text(pos[0] * self.resolution, pos[1] * self.resolution, name, ha='center', va='center')
-
-        for cell in self.cell_info.values():
-            if cell['inter_exist']:
-                ax.plot([cell['inter_left'][0], cell['inter_right'][0]],
-                        [cell['inter_left'][1], cell['inter_right'][1]], 'r--')
-
-        # for node in self.node_all.values():
-        #     ax.add_patch(Circle(node['pos'], 1, color='r', fill=False))
-
-        ax.imshow(np.flipud(np.rot90(display_img)))
-        ax.invert_yaxis()
-        # plt.show()
-        fig.savefig(filename, dpi=300)
-        plt.close(fig)
+        """Save the labeled decomposition of free space into cells."""
+        labels = ((cell['pos'], f"Ce{cell['idx']}") for cell in self.cell_info.values())
+        self._draw_labeled_grid(separate_map, cells_number, labels, filename)
 
     def draw_separate_cell_area(self, separate_map, cells_number, filename="congestion_map.png"):
-        """Display decomposed cells with nodes."""
-        # separate_map = self.bcd_out_im
-        # cells = self.bcd_out_cells
-        fig, ax = plt.subplots(figsize=(10, 8))
-        display_img = np.random.randint(0, 255, (*separate_map.shape, 3), dtype=np.uint8)
-        for cell_id in range(cells_number + 1):
-            display_img[separate_map == cell_id] = np.random.randint(0, 255, 3)
-        display_img[separate_map == 0] = [0, 0, 0]
-
-        for idx, area_n in self.area_dict.items():
+        """Save the labeled congestion areas."""
+        labels = []
+        for coordinates in self.area_dict.values():
             sum_x = 0
             sum_y = 0
-            for sub_list in area_n:
-                sum_x += sub_list[0]
-                sum_y += sub_list[1]
-            mean_x = sum_x / len(area_n)
-            mean_y = sum_y / len(area_n)
-            pos = [mean_x, mean_y]
-            value = self.area_map[area_n[0][0], area_n[0][1]]
-            name = "r" + str(value)
-            ax.text(pos[0] * self.resolution, pos[1] * self.resolution, name, ha='center', va='center')
+            for point in coordinates:
+                sum_x += point[0]
+                sum_y += point[1]
+            center = (sum_x / len(coordinates), sum_y / len(coordinates))
+            first_point = coordinates[0]
+            area_id = self.area_map[first_point[0], first_point[1]]
+            labels.append((center, f"r{area_id}"))
+        self._draw_labeled_grid(separate_map, cells_number, labels, filename)
 
+    def _draw_labeled_grid(self, grid, label_count, labels, filename):
+        fig, ax = plt.subplots(figsize=(10, 8))
+        display_img = np.random.randint(0, 255, (*grid.shape, 3), dtype=np.uint8)
+        for area_id in range(label_count + 1):
+            display_img[grid == area_id] = np.random.randint(0, 255, 3)
+        display_img[grid == 0] = [0, 0, 0]
+
+        for pos, label in labels:
+            ax.text(pos[0] * self.resolution, pos[1] * self.resolution, label, ha='center', va='center')
         for cell in self.cell_info.values():
             if cell['inter_exist']:
                 ax.plot([cell['inter_left'][0], cell['inter_right'][0]],
                         [cell['inter_left'][1], cell['inter_right'][1]], 'r--')
 
-        # for node in self.node_all.values():
-        #     ax.add_patch(Circle(node['pos'], 1, color='r', fill=False))
-
         ax.imshow(np.flipud(np.rot90(display_img)))
         ax.invert_yaxis()
-        # plt.show()
         fig.savefig(filename, dpi=300)
         plt.close(fig)
 
@@ -827,10 +730,16 @@ class MapInfo:
         self.draw_network_adj()
 
     def path_set_search(self):
+        """Populate the full set of candidate paths."""
         self._search_path_set(prune=False)
 
-    def path_set_search_purning(self):
+    def path_set_search_pruned(self):
+        """Return candidate paths pruned by the nearest entry and exit nodes."""
         return self._search_path_set(prune=True)
+
+    def path_set_search_purning(self):
+        """Compatibility name for the pruned path search."""
+        return self.path_set_search_pruned()
 
     def _search_path_set(self, prune):
         path_all = {}

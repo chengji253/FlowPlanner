@@ -14,14 +14,15 @@ def solve_path_selection(robot_paths, path_costs, path_areas, occupancy, capacit
     """Minimize the original squared congestion penalty as a linear MIP."""
     fixed_paths = []
     fixed_load = Counter()
-    groups = []
+    choice_groups = []
     path_ids = []
-    variable_areas = []
-    area_columns = defaultdict(list)
-    max_load = Counter()
+    areas_by_column = []
+    columns_by_area = defaultdict(list)
+    max_variable_load = Counter()
     area_signatures = {}
 
     for candidates in robot_paths:
+        # Equal area predictions contribute the same congestion cost.
         best_by_areas = {}
         for path_id in candidates:
             prediction = tuple(path_areas[path_id])
@@ -42,6 +43,7 @@ def solve_path_selection(robot_paths, path_costs, path_areas, occupancy, capacit
             fixed_load.update(areas)
             continue
 
+        # Count areas shared by every choice as fixed load for this robot.
         signatures = iter(best_by_areas)
         common_areas = set(next(signatures))
         for areas in signatures:
@@ -50,54 +52,54 @@ def solve_path_selection(robot_paths, path_costs, path_areas, occupancy, capacit
                 break
         fixed_load.update(common_areas)
         possible_areas = set()
-        first = len(path_ids)
+        first_column = len(path_ids)
         for areas, path_id in best_by_areas.items():
             varying_areas = [area for area in areas if area not in common_areas]
             for area in varying_areas:
-                area_columns[area].append(len(path_ids))
+                columns_by_area[area].append(len(path_ids))
             possible_areas.update(varying_areas)
-            variable_areas.append(varying_areas)
+            areas_by_column.append(varying_areas)
             path_ids.append(path_id)
-        groups.append(range(first, len(path_ids)))
-        max_load.update(possible_areas)
+        choice_groups.append(range(first_column, len(path_ids)))
+        max_variable_load.update(possible_areas)
 
-    if not groups:
+    if not choice_groups:
         return fixed_paths
 
-    costs = [path_costs[path_id] for path_id in path_ids]
-    lower = [0.0] * len(path_ids)
-    upper = [1.0] * len(path_ids)
+    objective_costs = [path_costs[path_id] for path_id in path_ids]
+    variable_lower = [0.0] * len(path_ids)
+    variable_upper = [1.0] * len(path_ids)
     row_start = [0]
     row_indices = []
-    row_values = []
+    row_coefficients = []
     row_lower = []
     row_upper = []
 
-    def add_row(columns, coefficients, lower, upper_bound):
+    def add_row(columns, coefficients, lower_bound, upper_bound):
         row_indices.extend(columns)
-        row_values.extend(coefficients)
+        row_coefficients.extend(coefficients)
         row_start.append(len(row_indices))
-        row_lower.append(lower)
+        row_lower.append(lower_bound)
         row_upper.append(upper_bound)
 
-    for group in groups:
+    for group in choice_groups:
         add_row(group, [1.0] * len(group), 1.0, 1.0)
 
-    area_terms = {}
-    for key, columns in area_columns.items():
-        slot, area = key
+    penalty_parameters = {}
+    for slot_area, columns in columns_by_area.items():
+        slot, area = slot_area
         capacity = capacities[area]
-        offset = occupancy.get(area, 0) + fixed_load[key] - capacity
-        count_limit = max_load[key]
+        offset = occupancy.get(area, 0) + fixed_load[slot_area] - capacity
+        count_limit = max_variable_load[slot_area]
         if offset + count_limit <= 0:
             continue
         weight = weights[slot] / (capacity**2 if capacity > 0 else 1)
-        load_col = len(costs)
+        load_col = len(objective_costs)
         cost_col = load_col + 1
-        costs.extend((0.0, 1.0))
-        lower.extend((0.0, weight * max(0, offset)**2))
-        upper.extend((count_limit, weight * (offset + count_limit)**2))
-        area_terms[key] = (offset, weight)
+        objective_costs.extend((0.0, 1.0))
+        variable_lower.extend((0.0, weight * max(0, offset)**2))
+        variable_upper.extend((count_limit, weight * (offset + count_limit)**2))
+        penalty_parameters[slot_area] = (offset, weight)
         add_row([*columns, load_col], [1.0] * len(columns) + [-1.0], 0.0, 0.0)
 
         # On integer loads, adjacent secants reproduce the weighted square exactly.
@@ -108,15 +110,15 @@ def solve_path_selection(robot_paths, path_costs, path_areas, occupancy, capacit
             add_row([load_col, cost_col], [slope, -1.0], -np.inf, slope * count - left)
 
     matrix = csr_array(
-        (row_values, np.asarray(row_indices, dtype=np.int32), np.asarray(row_start, dtype=np.int32)),
-        shape=(len(row_lower), len(costs)),
+        (row_coefficients, np.asarray(row_indices, dtype=np.int32), np.asarray(row_start, dtype=np.int32)),
+        shape=(len(row_lower), len(objective_costs)),
     ).tocsc()
-    integrality = np.zeros(len(costs), dtype=np.uint8)
+    integrality = np.zeros(len(objective_costs), dtype=np.uint8)
     integrality[:len(path_ids)] = 1
     result = milp(
-        costs,
+        objective_costs,
         integrality=integrality,
-        bounds=Bounds(lower, upper),
+        bounds=Bounds(variable_lower, variable_upper),
         constraints=LinearConstraint(matrix, row_lower, row_upper),
         options={"time_limit": time_limit},
     )
@@ -129,25 +131,28 @@ def solve_path_selection(robot_paths, path_costs, path_areas, occupancy, capacit
 
     # Construct a feasible assignment if the time limit expires before HiGHS finds one.
     logger.warning("HiGHS reached the time limit without a feasible assignment. Using greedy path selection.")
-    return fixed_paths + _greedy_assignment(groups, path_ids, costs, variable_areas, area_terms)
+    return fixed_paths + _greedy_assignment(
+        choice_groups, path_ids, objective_costs, areas_by_column, penalty_parameters,
+    )
 
 
-def _greedy_assignment(groups, path_ids, costs, variable_areas, area_terms):
+def _greedy_assignment(choice_groups, path_ids, costs, areas_by_column, penalty_parameters):
+    """Select each robot's cheapest path at the load assigned so far."""
     selected = []
     counts = Counter()
-    for group in groups:
+    for group in choice_groups:
         best_cost = math.inf
         best_column = group.start
         for column in group:
             cost = costs[column]
-            for area in variable_areas[column]:
-                if area in area_terms:
-                    offset, weight = area_terms[area]
-                    load = offset + counts[area]
+            for slot_area in areas_by_column[column]:
+                if slot_area in penalty_parameters:
+                    offset, weight = penalty_parameters[slot_area]
+                    load = offset + counts[slot_area]
                     cost += weight * (max(0, load + 1)**2 - max(0, load)**2)
             if cost < best_cost:
                 best_cost = cost
                 best_column = column
         selected.append(path_ids[best_column])
-        counts.update(variable_areas[best_column])
+        counts.update(areas_by_column[best_column])
     return selected

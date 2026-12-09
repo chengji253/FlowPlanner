@@ -1,193 +1,108 @@
-# Import necessary libraries
+"""Boustrophedon cellular decomposition for binary occupancy grids."""
+
+from itertools import groupby
+from typing import List, Tuple
+
 import numpy as np
-from typing import Tuple, List
-import itertools
 
 
 Slice = List[Tuple[int, int]]
 
 
 def calc_connectivity(slice: np.ndarray) -> Tuple[int, Slice]:
-    """
-    Calculates the connectivity of a slice and returns the connected area of ​​the slice.
+    """Return the number and half-open intervals of free runs in one column."""
+    runs = []
+    previous_value = 0
+    run_start = None
+    for index, value in enumerate(slice):
+        if previous_value == 0 and value == 1:
+            run_start = index
+        elif previous_value == 1 and value == 0 and run_start is not None:
+            runs.append((run_start, index))
+            run_start = None
+        previous_value = value
 
-    Args:
-        slice: rows. A slice of map.
-
-    Returns:
-        The connectivity number and connectivity parts.
-        connectivity --> total number of connected parts
-
-    Examples:
-        >>> data = np.array([0,0,0,0,1,1,1,0,1,0,0,0,1,1,0,1,1,0])
-        >>> print(calc_connectivity(data))
-        (4, [(4, 7), (8, 9), (12, 14), (15, 17)])
-        (4,7) --> 4 is the point where connectivity is started
-              --> 7 is the point where it finished
-    """
-    connectivity = 0
-    last_data = 0
-    open_part = False
-    connective_parts = []
-    for i, data in enumerate(slice):
-        if last_data == 0 and data == 1:
-            open_part = True
-            start_point = i
-        elif last_data == 1 and data == 0 and open_part:
-            open_part = False
-            connectivity += 1
-            end_point = i
-            connective_parts.append((start_point, end_point))
-
-        last_data = data
-    if open_part:
-        connectivity += 1
-        connective_parts.append((start_point, len(slice)))
-    return connectivity, connective_parts
+    if run_start is not None:
+        runs.append((run_start, len(slice)))
+    return len(runs), runs
 
 
 def get_adjacency_matrix(parts_left: Slice, parts_right: Slice) -> np.ndarray:
-    """
-    Get adjacency matrix of 2 neighborhood slices.
+    """Mark the free runs that overlap across two adjacent columns."""
+    overlaps = np.zeros((len(parts_left), len(parts_right)))
+    for left_index, (left_start, left_end) in enumerate(parts_left):
+        for right_index, (right_start, right_end) in enumerate(parts_right):
+            if min(left_end, right_end) - max(left_start, right_start) > 0:
+                overlaps[left_index, right_index] = 1
+    return overlaps
 
-    Args:
-        slice_left: left slice
-        slice_right: right slice
-
-    Returns:
-        [L, R] Adjacency matrix.
-    """
-    adjacency_matrix = np.zeros([len(parts_left), len(parts_right)])
-    for l, lparts in enumerate(parts_left):
-        for r, rparts in enumerate(parts_right):
-            if min(lparts[1], rparts[1]) - max(lparts[0], rparts[0]) > 0:
-                adjacency_matrix[l, r] = 1
-
-    return adjacency_matrix
 
 def remove_duplicates(in_list):
-    """
-        This function removes duplicates in the input list, where
-        input list is composed of unhashable elements
-        Example:
-            in_list = [[1,2],[1,2],[2,3]]
-            output = remove_duplicates(in_list)
-            output --> [[1,2].[2,3]]
-    """
-    out_list = []
+    """Sort the input list in place and return one value per equal group."""
     in_list.sort()
-    out_list = list(in_list for in_list,_ in itertools.groupby(in_list))
-    #print("input_list: ", in_list)
-    #print("output list: ",out_list)
-    return out_list
+    return [value for value, _ in groupby(in_list)]
 
-def bcd(erode_img: np.ndarray) -> Tuple[np.ndarray, int]:
+
+def _label_connected_runs(overlaps, previous_cell_ids, next_cell_id):
+    """Carry over cells that persist and label splits, merges, and new runs."""
+    cell_ids = [0] * overlaps.shape[1]
+    for previous_index, row in enumerate(overlaps):
+        connected = np.flatnonzero(row)
+        if len(connected) == 1:
+            cell_ids[connected[0]] = previous_cell_ids[previous_index]
+        elif len(connected) > 1:
+            for index in connected:
+                cell_ids[index] = next_cell_id
+                next_cell_id += 1
+
+    # A merge supersedes any label inherited or assigned during the split pass.
+    for index, column in enumerate(overlaps.T):
+        if np.count_nonzero(column) != 1:
+            cell_ids[index] = next_cell_id
+            next_cell_id += 1
+    return cell_ids, next_cell_id
+
+
+def bcd(
+    erode_img: np.ndarray,
+) -> Tuple[np.ndarray, int, List[int], dict, List[List[int]]]:
+    """Sweep the columns of a binary grid to label connected free-space cells.
+
+    Returns the labeled grid, next unused cell ID, cell IDs in discovery order,
+    recorded column intervals by cell, and groups of cells separated in a
+    column. Occupied pixels remain zero.
     """
-    Boustrophedon Cellular Decomposition
-
-    Args:
-        erode_img: [H, W], eroded map. The pixel value 0 represents obstacles and 1 for free space.
-
-    Returns:
-        [H, W], separated map. The pixel value 0 represents obstacles and others for its' cell number.
-        current_cell and seperate_img is for display purposes --> which is used to show
-        decomposed cells into a separate figure
-        all_cell_numbers --> contains all cell index numbers
-        cell_boundaries --> contains all cell boundary coordinates (only y coordinate)
-        non_neighboor_cells --> contains cell index numbers of non_neighboor_cells, i.e.
-        cells which are separated by the objects
-    """
-    
-    assert len(erode_img.shape) == 2, 'Map should be single channel.'
-    last_connectivity = 0
-    last_connectivity_parts = []
-    current_cell = 1
-    current_cells = []
-    separate_img = np.copy(erode_img)
+    assert erode_img.ndim == 2, "Map should be single channel."
+    previous_runs = []
+    previous_cell_ids = []
+    next_cell_id = 1
+    labeled_map = np.copy(erode_img)
     cell_boundaries = {}
-    non_neighboor_cells = []
+    separated_cells = []
 
-    for col in range(erode_img.shape[1]):
-        current_slice = erode_img[:, col]
-        connectivity, connective_parts = calc_connectivity(current_slice)
-        
-        if last_connectivity == 0:
-            current_cells = []
-            for i in range(connectivity): #slice intersects with the object for the first time
-                current_cells.append(current_cell)
-                current_cell += 1 # we are creating different cells on the same column
-                                  # which are seperated by the objects
-        elif connectivity == 0:
-            current_cells = []
+    for column in range(erode_img.shape[1]):
+        run_count, runs = calc_connectivity(erode_img[:, column])
+        if not runs:
+            cell_ids = []
+        elif not previous_runs:
+            cell_ids = list(range(next_cell_id, next_cell_id + run_count))
+            next_cell_id += run_count
         else:
-            adj_matrix = get_adjacency_matrix(last_connectivity_parts, connective_parts)
-            new_cells = [0] * len(connective_parts)
+            overlaps = get_adjacency_matrix(previous_runs, runs)
+            cell_ids, next_cell_id = _label_connected_runs(overlaps, previous_cell_ids, next_cell_id)
 
-            for i in range(adj_matrix.shape[0]):
-                if np.sum(adj_matrix[i, :]) == 1:
-                    new_cells[np.argwhere(adj_matrix[i, :])[0][0]] = current_cells[i]
-                # If a previous part is connected to multiple parts this time, it means that IN has occurred.
-                elif np.sum(adj_matrix[i, :]) > 1: #left slice is connected to more than one part of right slice
-                    for idx in np.argwhere(adj_matrix[i, :]):
-                        new_cells[idx[0]] = current_cell
-                        current_cell = current_cell + 1
+        for cell_id, (start, end) in zip(cell_ids, runs):
+            labeled_map[start:end, column] = cell_id
 
-            for i in range(adj_matrix.shape[1]):
-                # If a part of this time is connected to the last multiple parts, it means that OUT has occurred.
-                if np.sum(adj_matrix[:, i]) > 1: #right slice is connected to more than one part of left slice
-                    new_cells[i] = current_cell
-                    current_cell = current_cell + 1
-                # If this part of the part does not communicate with any part of the last time, it means that it happened in
-                elif np.sum(adj_matrix[:, i]) == 0:
-                    new_cells[i] = current_cell
-                    current_cell = current_cell + 1
-            current_cells = new_cells
+        # Preserve the existing boundary representation for single-run columns.
+        if len(cell_ids) == 1:
+            cell_boundaries.setdefault(cell_ids[0], []).append(runs)
+        elif len(cell_ids) > 1:
+            separated_cells.append(cell_ids)
+            for cell_id, run in zip(cell_ids, runs):
+                cell_boundaries.setdefault(cell_id, []).append(run)
 
-        # Draw the partition information on the map.
-        for cell, slice in zip(current_cells, connective_parts):
-            #print("Debug")
-            #print(current_cells, connective_parts)
-            separate_img[slice[0]:slice[1], col] = cell
-        
-            # print('Slice {}: connectivity from {} to {}'.format(col, last_connectivity, connectivity))
-        last_connectivity = connectivity
-        last_connectivity_parts = connective_parts
+        previous_runs = runs
+        previous_cell_ids = cell_ids
 
-        #print("Debug")
-        #print(current_cells,connective_parts)
-        
-        #print("Current cell: ", current_cell)
-        if len(current_cells) == 1: #no object in this cell
-            cell_index = current_cells[0]
-            cell_boundaries.setdefault(cell_index,[])
-            cell_boundaries[cell_index].append(connective_parts)
-        elif len(current_cells) > 1: #cells separated by the object
-            # cells separated by the objects are not neighbor to each other
-            non_neighboor_cells.append(current_cells)
-            # non_neighboor_cells will contain many duplicate values, but we 
-            # will get rid of duplicates at the end
-
-            # in this logic, all other cells must be neighboor to each other
-            # if their cell number are adjacent to each other
-            # like cell1 is neighboor to cell2
-
-            for i in range(len(current_cells)):
-                # current cells list doesn't need cell -1 operation 
-                # it is already in the proper form
-                cell_index = current_cells[i]
-                # connective_parts and current_cells contain more than one
-                # cell info which are separated by the object ,so we are iterating
-                # with the for loop to reach all the cells
-                cell_boundaries.setdefault(cell_index,[])
-                cell_boundaries[cell_index].append(connective_parts[i])
-     
-    # Cell 1 is the left most cell and cell n is the right most cell
-    # where n is the total cell number
-    all_cell_numbers = cell_boundaries.keys()
-    non_neighboor_cells = remove_duplicates(non_neighboor_cells)
-    
-    return separate_img, current_cell, list(all_cell_numbers), cell_boundaries, non_neighboor_cells
-
-
-
-
+    return labeled_map, next_cell_id, list(cell_boundaries), cell_boundaries, remove_duplicates(separated_cells)

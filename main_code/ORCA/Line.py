@@ -1,14 +1,10 @@
-from .Vector2 import *
+from .Vector2 import Vector2
 
 
 class Line:
-    """
-    Defines a directed line.
-    """
+    """A directed line described by a point and a direction vector."""
+
     def __init__(self):
-        """
-        Constructs a directed line instance.
-        """
         self.direction = Vector2()
         self.point = Vector2()
 
